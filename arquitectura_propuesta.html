@@ -1,0 +1,449 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>World Model de CoinRun</title>
+<style>
+  /* Layout: a single scrolling technical brief, numbered like the pipeline it documents */
+  :root {
+    --bg: #f3f5f7;
+    --surface: #ffffff;
+    --surface-2: #eceff3;
+    --fg: #121722;
+    --muted: #5b6672;
+    --accent: #b9791f;
+    --accent-2: #2f7a8c;
+    --border: #dde2e8;
+    --good: #2e8b57;
+    --bad: #c94a4a;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0d1117;
+      --surface: #141b24;
+      --surface-2: #192230;
+      --fg: #e6edf3;
+      --muted: #8b98a5;
+      --accent: #e3ab5a;
+      --accent-2: #5fc3d6;
+      --border: #263142;
+      --good: #5fbd87;
+      --bad: #e08080;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1117;
+    --surface: #141b24;
+    --surface-2: #192230;
+    --fg: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #e3ab5a;
+    --accent-2: #5fc3d6;
+    --border: #263142;
+    --good: #5fbd87;
+    --bad: #e08080;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Inter", -apple-system, system-ui, sans-serif;
+    line-height: 1.55;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  h1, h2, h3 { font-family: "Space Grotesk", "Inter", sans-serif; text-wrap: balance; letter-spacing: -0.01em; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", monospace; }
+
+  .wrap { max-width: 920px; margin: 0 auto; padding-block: 2.5rem 5rem; }
+
+  header.hero {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 2rem;
+    margin-bottom: 2.5rem;
+  }
+  .eyebrow {
+    display: inline-block;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 0.9rem;
+  }
+  h1 { font-size: clamp(1.6rem, 4vw, 2.4rem); margin: 0 0 0.5rem; }
+  .subtitle { color: var(--muted); font-size: 1.02rem; max-width: 60ch; margin: 0; }
+
+  .meta-row {
+    display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem;
+    margin-top: 1.2rem; font-size: 0.85rem; color: var(--muted);
+  }
+  .meta-row b { color: var(--fg); font-weight: 600; }
+
+  .callout {
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border-radius: 10px;
+    padding: 1.1rem 1.3rem;
+    margin: 1.4rem 0 0;
+    font-size: 0.95rem;
+  }
+  .callout strong { color: var(--accent); }
+
+  section { margin-bottom: 3rem; }
+  .section-head {
+    display: flex; align-items: baseline; gap: 0.7rem;
+    margin-bottom: 1rem;
+  }
+  .num {
+    font-family: "Space Grotesk", sans-serif;
+    font-size: 0.85rem; color: var(--muted);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 0.1rem 0.45rem; flex-shrink: 0;
+  }
+  h2 { font-size: 1.35rem; margin: 0; }
+  .lede { color: var(--muted); margin: -0.4rem 0 1.2rem; max-width: 68ch; }
+
+  ul.spec { padding-left: 1.2rem; margin: 0.6rem 0; }
+  ul.spec li { margin-bottom: 0.45rem; }
+  ul.spec b { font-weight: 600; }
+
+  figure { margin: 1.4rem 0; padding: 0; }
+  figure svg {
+    width: 100%; height: auto; display: block;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  }
+  figcaption { font-size: 0.82rem; color: var(--muted); margin-top: 0.5rem; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 680px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .card {
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--surface); padding: 1rem 1.1rem; min-width: 0;
+  }
+  .card h3 { font-size: 0.98rem; margin: 0 0 0.4rem; }
+  .card.chosen { border-color: var(--accent); }
+  .card .tag {
+    display: inline-block; font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--accent); margin-bottom: 0.4rem;
+  }
+  .card p { margin: 0.3rem 0; color: var(--muted); font-size: 0.88rem; }
+
+  table {
+    width: 100%; border-collapse: collapse; font-size: 0.88rem;
+    min-width: 480px;
+  }
+  .table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+  th, td { text-align: left; padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  thead th { background: var(--surface-2); font-weight: 600; font-size: 0.78rem; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.num-cell { font-variant-numeric: tabular-nums; }
+
+  .risk-list { display: flex; flex-direction: column; gap: 0.8rem; }
+  .risk {
+    border: 1px solid var(--border); border-left: 3px solid var(--bad);
+    border-radius: 8px; padding: 0.75rem 1rem; background: var(--surface);
+  }
+  .risk.med { border-left-color: var(--accent); }
+  .risk.low { border-left-color: var(--good); }
+  .risk .risk-head { display: flex; justify-content: space-between; gap: 1rem; font-weight: 600; font-size: 0.9rem; }
+  .risk .risk-head span.sev { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 500; }
+  .risk p { margin: 0.35rem 0 0; font-size: 0.86rem; color: var(--muted); }
+
+  .timeline { display: flex; flex-direction: column; gap: 0; border-left: 2px solid var(--border); margin-left: 0.4rem; }
+  .tl-item { position: relative; padding: 0 0 1.4rem 1.4rem; }
+  .tl-item::before {
+    content: ""; position: absolute; left: -5.5px; top: 0.2rem;
+    width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+  }
+  .tl-item:last-child { padding-bottom: 0; }
+  .tl-item .tl-day { font-size: 0.78rem; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+  .tl-item h3 { font-size: 0.98rem; margin: 0.15rem 0 0.3rem; }
+  .tl-item p { margin: 0; color: var(--muted); font-size: 0.87rem; }
+
+  footer { border-top: 1px solid var(--border); padding-top: 1.2rem; color: var(--muted); font-size: 0.82rem; }
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<div class="wrap">
+
+  <header class="hero">
+    <span class="eyebrow">UTEC · Maestría en IA — Aprendizaje Profundo (Práctica) · Proyecto final</span>
+    <h1>Arquitectura propuesta: World Model de CoinRun</h1>
+    <p class="subtitle">Predicción autorregresiva de frames condicionada por acciones, con rollout en tiempo real a partir de un contexto inicial de imágenes reales.</p>
+    <div class="meta-row">
+      <span><b>Entrega de código:</b> vie 4 dic 2026, 10:00 p.m.</span>
+      <span><b>Demo en vivo:</b> sáb 5 dic 2026, 1:00 p.m.</span>
+      <span><b>Hoy:</b> mar 1 dic 2026</span>
+    </div>
+    <div class="callout">
+      <strong>Restricción dominante: quedan ~3 días.</strong> Todas las decisiones de abajo están sesgadas hacia lo que se puede entrenar y depurar en ese plazo con una GPU de curso, no hacia la arquitectura más potente en abstracto. Esto se discute explícitamente en la sección 8.
+    </div>
+  </header>
+
+  <section id="marco">
+    <div class="section-head"><span class="num">01</span><h2>Marco del problema</h2></div>
+    <p class="lede">El enunciado fija cuatro restricciones duras que cualquier arquitectura debe satisfacer simultáneamente; son el criterio de selección, no la elegancia del modelo.</p>
+    <ul class="spec">
+      <li><b>Condicionado por acción:</b> el siguiente frame depende de la imagen actual (o estado interno) y de la acción del jugador, no solo de la dinámica visual.</li>
+      <li><b>Rollout cerrado (closed-loop):</b> tras el contexto inicial, el modelo se alimenta de sus propias predicciones — no hay observaciones reales intermedias. El error se acumula; la arquitectura debe ser robusta a su propio drift.</li>
+      <li><b>Tiempo real e interactivo:</b> un profesor juega en vivo. El presupuesto de latencia por frame es el límite estructural más fuerte: descarta familias de modelos que son excelentes offline pero lentas por paso (p. ej. difusión con muchos pasos de denoising).</li>
+      <li><b>Consistencia temporal:</b> el escenario, el personaje y los enemigos deben persistir de forma coherente a lo largo de la simulación, no solo frame-a-frame.</li>
+    </ul>
+  </section>
+
+  <section id="decision">
+    <div class="section-head"><span class="num">02</span><h2>Decisión de arquitectura</h2></div>
+    <p class="lede">Tres familias razonables para este problema, y por qué se descartan las otras dos dado el presupuesto de latencia.</p>
+
+    <div class="grid-2">
+      <div class="card">
+        <span class="tag">Descartada</span>
+        <h3>Video-difusión condicionado (estilo GameNGen)</h3>
+        <p>Calidad visual superior y buena consistencia a largo horizonte, pero cada frame requiere varios pasos de denoising. Llegar a tiempo real exige destilación agresiva (consistency models) — fuera de alcance en 3 días.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Descartada</span>
+        <h3>Transformer autorregresivo sobre tokens visuales (estilo Genie)</h3>
+        <p>Modela bien dependencias largas, pero el costo por frame crece con el número de tokens de imagen generados secuencialmente. Difícil de hacer fluido sin tokenizadores muy comprimidos y mucho cómputo de entrenamiento.</p>
+      </div>
+    </div>
+    <div class="card chosen" style="margin-top:1rem;">
+      <span class="tag">Elegida</span>
+      <h3>Modelo de dinámica latente recurrente (VAE/VQ-VAE + RSSM, estilo World Models / Dreamer)</h3>
+      <p>Un único forward pass por frame: codificar una vez, luego iterar en un espacio latente pequeño. Es la familia más barata por paso, la más fácil de depurar en días (no semanas) y la que mejor tolera acumular su propia salida si se entrena con <i>scheduled sampling</i>.</p>
+    </div>
+  </section>
+
+  <section id="arquitectura">
+    <div class="section-head"><span class="num">03</span><h2>Arquitectura propuesta</h2></div>
+    <p class="lede">Tres módulos desacoplados: un codificador visual, una dinámica latente condicionada por acción, y un decodificador. Solo el codificador toca frames reales — el resto del rollout vive en el espacio latente.</p>
+
+    <figure>
+      <svg viewBox="0 0 760 280" role="img" aria-label="Diagrama: encoder convierte el frame en latente z_t, el modelo de dinámica combina z_t y la acción a_t para producir z_t+1, y el decoder lo convierte en el frame siguiente; z_t+1 se reinyecta para el siguiente paso sin volver a pasar por el encoder.">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+          </marker>
+        </defs>
+        <!-- frame t -->
+        <rect x="20" y="30" width="110" height="70" rx="8" fill="none" stroke="currentColor"/>
+        <text x="75" y="60" text-anchor="middle" font-size="12" fill="currentColor">Frame real</text>
+        <text x="75" y="76" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.7">(solo t=0)</text>
+
+        <line x1="130" y1="65" x2="188" y2="65" stroke="currentColor" marker-end="url(#arr)"/>
+
+        <!-- encoder -->
+        <rect x="190" y="30" width="110" height="70" rx="8" fill="none" stroke="currentColor"/>
+        <text x="245" y="70" text-anchor="middle" font-size="12" fill="currentColor">Encoder CNN</text>
+
+        <line x1="300" y1="65" x2="358" y2="65" stroke="currentColor" marker-end="url(#arr)"/>
+
+        <!-- latent z_t -->
+        <circle cx="400" cy="65" r="30" fill="none" stroke="var(--accent-2)"/>
+        <text x="400" y="70" text-anchor="middle" font-size="13" fill="var(--accent-2)" font-family="monospace">z_t</text>
+
+        <line x1="430" y1="65" x2="478" y2="65" stroke="currentColor" marker-end="url(#arr)"/>
+
+        <!-- dynamics -->
+        <rect x="480" y="20" width="130" height="90" rx="8" fill="none" stroke="var(--accent-2)" stroke-width="1.5"/>
+        <text x="545" y="55" text-anchor="middle" font-size="12" fill="currentColor">Dinámica (RSSM/GRU)</text>
+        <text x="545" y="72" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">condicionada por a_t</text>
+
+        <!-- action input -->
+        <rect x="490" y="150" width="110" height="46" rx="8" fill="none" stroke="currentColor" stroke-dasharray="3 3"/>
+        <text x="545" y="178" text-anchor="middle" font-size="12" fill="currentColor">Acción a_t</text>
+        <line x1="545" y1="150" x2="545" y2="112" stroke="currentColor" marker-end="url(#arr)"/>
+
+        <line x1="610" y1="65" x2="668" y2="65" stroke="currentColor" marker-end="url(#arr)"/>
+
+        <!-- latent z_t+1 -->
+        <circle cx="710" cy="65" r="30" fill="none" stroke="var(--accent-2)"/>
+        <text x="710" y="70" text-anchor="middle" font-size="12" fill="var(--accent-2)" font-family="monospace">z_t+1</text>
+
+        <!-- decoder path -->
+        <line x1="710" y1="95" x2="710" y2="150" stroke="currentColor" marker-end="url(#arr)"/>
+        <rect x="650" y="152" width="120" height="60" rx="8" fill="none" stroke="currentColor"/>
+        <text x="710" y="186" text-anchor="middle" font-size="12" fill="currentColor">Decoder CNN</text>
+
+        <line x1="650" y1="182" x2="300" y2="182" stroke="currentColor"/>
+        <line x1="300" y1="182" x2="300" y2="240" stroke="currentColor" marker-end="url(#arr)"/>
+        <rect x="190" y="242" width="110" height="34" rx="8" fill="none" stroke="var(--accent)"/>
+        <text x="245" y="264" text-anchor="middle" font-size="12" fill="var(--accent)">Frame mostrado</text>
+
+        <!-- loop back of z -->
+        <path d="M710,95 C710,130 400,160 400,95" fill="none" stroke="var(--accent-2)" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+        <text x="520" y="135" text-anchor="middle" font-size="11" fill="var(--accent-2)">z_t+1 vuelve a entrar sin re-codificar el frame</text>
+      </svg>
+      <figcaption>El encoder solo se usa una vez, sobre el contexto real inicial. Durante el rollout, el estado latente se actualiza puramente con la dinámica; el decoder se usa solo para renderizar lo que ve el profesor.</figcaption>
+    </figure>
+
+    <ul class="spec">
+      <li><b>Encoder/Decoder:</b> VAE convolucional sobre frames a 64×64 (o 96×96 si el cómputo lo permite). Resolución baja deliberadamente: reduce el costo del decoder, que es lo que corre en cada frame del demo.</li>
+      <li><b>Latente:</b> vector continuo de baja dimensión (p. ej. 32–64) más un componente determinístico tipo GRU para estabilidad, siguiendo el RSSM de Dreamer — más barato de entrenar en 3 días que un VQ-VAE con codebook grande.</li>
+      <li><b>Dinámica:</b> GRU o RSSM pequeño, no un transformer completo. Un paso = una pasada por una celda recurrente; esto es lo que hace viable 20–30 fps en CPU/GPU modestas.</li>
+      <li><b>Acción:</b> one-hot del espacio de acciones de Procgen CoinRun, concatenada o inyectada por FiLM en la dinámica.</li>
+    </ul>
+  </section>
+
+  <section id="datos">
+    <div class="section-head"><span class="num">04</span><h2>Datos y partición</h2></div>
+    <p class="lede">CoinRun es procedural: cada nivel se genera desde una semilla. La partición debe ser por semilla, no por frame, o el modelo memoriza en vez de generalizar.</p>
+
+    <figure>
+      <svg viewBox="0 0 700 170" role="img" aria-label="Las semillas de nivel se reparten en tres bloques disjuntos: entrenamiento, validación y prueba, para que ningún nivel aparezca en más de un conjunto.">
+        <rect x="20" y="30" width="400" height="60" rx="6" fill="none" stroke="currentColor"/>
+        <text x="220" y="65" text-anchor="middle" font-size="13" fill="currentColor">Semillas de entrenamiento (mayoría)</text>
+
+        <rect x="440" y="30" width="110" height="60" rx="6" fill="none" stroke="var(--accent-2)"/>
+        <text x="495" y="65" text-anchor="middle" font-size="12" fill="var(--accent-2)">Validación</text>
+
+        <rect x="570" y="30" width="110" height="60" rx="6" fill="none" stroke="var(--accent)"/>
+        <text x="625" y="65" text-anchor="middle" font-size="12" fill="var(--accent)">Prueba</text>
+
+        <text x="20" y="120" font-size="11.5" fill="currentColor" opacity="0.75">Dentro de cada episodio, las secuencias de entrenamiento son ventanas deslizantes contiguas</text>
+        <text x="20" y="138" font-size="11.5" fill="currentColor" opacity="0.75">(para preservar la dependencia temporal); nunca se mezclan frames de validación/prueba</text>
+        <text x="20" y="156" font-size="11.5" fill="currentColor" opacity="0.75">con frames de entrenamiento, aunque vengan del mismo episodio humano.</text>
+      </svg>
+      <figcaption>Semillas disjuntas entre splits; ventanas temporales contiguas dentro de cada episodio.</figcaption>
+    </figure>
+
+    <ul class="spec">
+      <li><b>Fuentes:</b> grabaciones humanas provistas por el curso + ampliación opcional con <span class="mono">record.py</span> si el tiempo lo permite (prioridad baja dado el plazo).</li>
+      <li><b>Configuraciones de entorno:</b> fijar y documentar <span class="mono">num_levels</span>, <span class="mono">distribution_mode</span> y versión de Procgen usadas — se pide explícitamente justificarlas.</li>
+      <li><b>Preprocesado:</b> resize a resolución objetivo, normalización, y construcción de secuencias (contexto de k frames + horizonte de predicción h) con su acción correspondiente por paso.</li>
+    </ul>
+  </section>
+
+  <section id="entrenamiento">
+    <div class="section-head"><span class="num">05</span><h2>Entrenamiento: currículo contra el error acumulado</h2></div>
+    <p class="lede">El riesgo central no es el reconstruir bien un frame — es que pequeños errores se amplifiquen en 100+ pasos de rollout. Se entrena en tres fases para atacar eso directamente.</p>
+
+    <div class="timeline">
+      <div class="tl-item">
+        <span class="tl-day">Fase 1</span>
+        <h3>Teacher forcing</h3>
+        <p>El encoder ve el frame real en cada paso; se entrena reconstrucción (encoder/decoder) y predicción de un paso de la dinámica. Rápido de converger, pero no expone al modelo a su propio error.</p>
+      </div>
+      <div class="tl-item">
+        <span class="tl-day">Fase 2</span>
+        <h3>Scheduled sampling</h3>
+        <p>Se reemplaza progresivamente el latente real por el latente predicho en el paso anterior, aumentando la probabilidad con el entrenamiento. Acerca el entrenamiento a las condiciones del rollout real.</p>
+      </div>
+      <div class="tl-item">
+        <span class="tl-day">Fase 3</span>
+        <h3>Fine-tuning por rollout completo</h3>
+        <p>Se optimiza directamente sobre ventanas de N pasos generados de forma autorregresiva (loss sumado sobre el horizonte). Es la fase que más reduce el drift a largo plazo; se le reserva el tiempo de cómputo que quede antes de la entrega.</p>
+      </div>
+    </div>
+
+    <ul class="spec" style="margin-top:1.2rem;">
+      <li><b>Pérdida de reconstrucción:</b> L1/L2 + término perceptual (LPIPS o similar) para que el error de pocos píxeles no domine sobre la pérdida de nitidez.</li>
+      <li><b>Pérdida de dinámica:</b> error en el espacio latente (más barato) + error de imagen decodificada (para que el entrenamiento optimice lo que realmente se evalúa).</li>
+      <li><b>Opcional si el tiempo alcanza:</b> un discriminador ligero para contrarrestar el "blur" acumulado en horizontes largos — es la mejora con mejor retorno si sobra un día, pero se puede entregar sin él.</li>
+    </ul>
+  </section>
+
+  <section id="evaluacion">
+    <div class="section-head"><span class="num">06</span><h2>Evaluación</h2></div>
+    <p class="lede">El enunciado pide tres cosas separadas: predicción desde observación real, generación autónoma a varios pasos, y una comparación controlada de una decisión de diseño.</p>
+
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Eje</th><th>Qué mide</th><th>Cómo</th></tr></thead>
+        <tbody>
+          <tr><td>Predicción un paso</td><td>Fidelidad básica del modelo con contexto real</td><td class="num-cell">MSE / SSIM / LPIPS frame a frame</td></tr>
+          <tr><td>Rollout autónomo</td><td>Degradación con el horizonte</td><td class="num-cell">Misma métrica vs. horizonte h, graficada</td></tr>
+          <tr><td>Respuesta a acciones</td><td>¿Saltar realmente hace saltar al personaje?</td><td class="num-cell">Pares de rollouts idénticos salvo una acción; inspección visual + diferencia de frames</td></tr>
+          <tr><td>Consistencia</td><td>Persistencia de escenario/personaje/enemigos</td><td class="num-cell">Inspección cualitativa de secuencias largas (GIFs)</td></tr>
+          <tr><td>Velocidad</td><td>Viabilidad del demo en tiempo real</td><td class="num-cell">FPS / latencia por frame en la máquina de demo</td></tr>
+          <tr><td>Comparación controlada</td><td>Una decisión de diseño relevante</td><td class="num-cell">Ver abajo</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure>
+      <svg viewBox="0 0 700 260" role="img" aria-label="Gráfico de error de reconstrucción contra horizonte de predicción: la curva sin ajuste de rollout crece rápido y la curva con fine-tuning de rollout crece más lento, mostrando que el currículo de la fase 3 reduce la acumulación de error.">
+        <line x1="60" y1="20" x2="60" y2="210" stroke="currentColor" opacity="0.5"/>
+        <line x1="60" y1="210" x2="670" y2="210" stroke="currentColor" opacity="0.5"/>
+        <text x="20" y="20" font-size="11" fill="currentColor" opacity="0.7">error</text>
+        <text x="640" y="230" font-size="11" fill="currentColor" opacity="0.7">horizonte (pasos)</text>
+
+        <polyline points="60,195 150,175 250,140 350,100 450,70 550,50 650,38" fill="none" stroke="var(--bad)" stroke-width="2"/>
+        <polyline points="60,198 150,190 250,178 350,165 450,155 550,147 650,142" fill="none" stroke="var(--good)" stroke-width="2"/>
+
+        <circle cx="650" cy="38" r="3" fill="var(--bad)"/>
+        <circle cx="650" cy="142" r="3" fill="var(--good)"/>
+        <text x="500" y="45" font-size="11.5" fill="var(--bad)">solo teacher forcing</text>
+        <text x="420" y="160" font-size="11.5" fill="var(--good)">+ fine-tuning por rollout</text>
+      </svg>
+      <figcaption>Forma esperada, no datos reales: motiva por qué la Fase 3 del currículo es la comparación controlada más informativa para el informe.</figcaption>
+    </figure>
+    <p style="color:var(--muted); font-size:0.9rem; margin-top:-0.6rem;">Comparación controlada propuesta: <b>con vs. sin fine-tuning de rollout completo (Fase 3)</b>, manteniendo encoder, dinámica y datos idénticos. Es la decisión más defendible frente a preguntas individuales, porque aísla una sola variable con impacto directo en el requisito de tiempo real/consistencia.</p>
+  </section>
+
+  <section id="demo">
+    <div class="section-head"><span class="num">07</span><h2>Loop de inferencia para la demo</h2></div>
+    <p class="lede">La demo en vivo impone un contrato de latencia distinto al de entrenamiento: una sola pasada encoder→dinámica→decoder por frame, sin backprop ni batching.</p>
+    <ul class="spec">
+      <li><b>Arranque:</b> cargar k frames de contexto real, codificarlos una vez para obtener el estado latente inicial.</li>
+      <li><b>Paso de juego:</b> leer la acción del teclado → un paso de la dinámica → decodificar → mostrar. El frame mostrado nunca se vuelve a codificar.</li>
+      <li><b>Presupuesto:</b> apuntar a ≤33 ms por frame (≈30 fps) en la máquina de demo; si no se alcanza, bajar resolución o tamaño del decoder antes que sacrificar la dinámica (la fluidez ante el control es lo que se evalúa explícitamente).</li>
+      <li><b>Reporte exigido:</b> medir y reportar fps/latencia reales en la computadora de la demo, no solo en la de entrenamiento.</li>
+    </ul>
+  </section>
+
+  <section id="riesgos">
+    <div class="section-head"><span class="num">08</span><h2>Supuestos a cuestionar</h2></div>
+    <p class="lede">Puntos donde esta propuesta puede estar equivocada o donde conviene decidir explícitamente en vez de heredar el default.</p>
+
+    <div class="risk-list">
+      <div class="risk">
+        <div class="risk-head"><span>El plazo de 3 días es la restricción real, no una excusa para simplificar de más</span><span class="sev">Alto</span></div>
+        <p>Si el equipo ya tiene componentes preentrenados (un VAE de Procgen, pesos de un curso previo), usarlos cambia todo el cálculo de riesgo y vale la pena priorizar la Fase 3 (fine-tuning de rollout) sobre entrenar el encoder desde cero.</p>
+      </div>
+      <div class="risk med">
+        <div class="risk-head"><span>¿La resolución baja (64×64) sacrifica justo lo que el profesor va a mirar?</span><span class="sev">Medio</span></div>
+        <p>Si "consistencia del personaje" se evalúa visualmente de cerca, 64×64 puede verse pobre aunque las métricas sean buenas. Vale la pena probar 96×96 temprano y decidir con una sola corrida, no asumirlo.</p>
+      </div>
+      <div class="risk med">
+        <div class="risk-head"><span>RSSM determinístico+estocástico vs. GRU puramente determinístico</span><span class="sev">Medio</span></div>
+        <p>El componente estocástico del RSSM ayuda a modelar incertidumbre (p. ej. qué hace un enemigo), pero añade una pérdida de KL más difícil de ajustar en poco tiempo. Si el entrenamiento es inestable, un GRU determinístico simple es una degradación razonable, no una traición a la arquitectura.</p>
+      </div>
+      <div class="risk low">
+        <div class="risk-head"><span>El discriminador adversarial es la mejora de mayor retorno, pero también la de mayor riesgo de inestabilidad</span><span class="sev">Bajo</span></div>
+        <p>Entrenarlo mal (modo colapso, oscilación) puede costar más tiempo del que aporta. Tratarlo como extensión opcional del último día, nunca como dependencia del camino crítico.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="plan">
+    <div class="section-head"><span class="num">09</span><h2>Plan hasta la entrega</h2></div>
+    <p class="lede">Secuencia realista para 3 días, pensada para que algo funcional en tiempo real exista desde el primer día.</p>
+    <div class="timeline">
+      <div class="tl-item">
+        <span class="tl-day">Día 1 — mar 1 dic</span>
+        <h3>Datos + encoder/decoder</h3>
+        <p>Split por semilla, pipeline de secuencias, entrenar VAE de reconstrucción. Al final del día: reconstrucción de frames aceptable, aunque la dinámica aún no exista.</p>
+      </div>
+      <div class="tl-item">
+        <span class="tl-day">Día 2 — mié 2 dic</span>
+        <h3>Dinámica + currículo</h3>
+        <p>Entrenar la dinámica con teacher forcing y luego scheduled sampling. Construir ya el loop de inferencia en tiempo real (aunque el modelo aún derive rápido), para no dejar la integración para el final.</p>
+      </div>
+      <div class="tl-item">
+        <span class="tl-day">Día 3 — jue 3 / vie 4 dic</span>
+        <h3>Fine-tuning de rollout, evaluación, demo, entrega</h3>
+        <p>Fase 3 del currículo con el tiempo de cómputo que quede, correr las métricas de horizonte y velocidad, grabar ejemplos visuales, armar README y diapositivas. Entrega vie 4 dic 10:00 p.m.; demo sáb 5 dic 1:00 p.m.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Propuesta de arquitectura generada a partir del enunciado del proyecto final (Aprendizaje Profundo — Práctica, UTEC). Los números en el gráfico de la sección 6 son ilustrativos del comportamiento esperado, no mediciones.
+  </footer>
+
+</div>

@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Propuesta · World Model de CoinRun</title>
+<style>
+  :root{
+    --bg:#f7f6f2; --card:#ffffff; --ink:#1d1d1b; --muted:#5f5e58; --line:#e3e1da;
+    --acc:#2f5d8a; --acc-soft:#e7eef6; --warn:#9a4a12; --warn-soft:#fbefe4;
+    --ok:#2e6b3a; --ok-soft:#e8f2ea; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,"Segoe UI",Inter,Roboto,sans-serif}
+  main{max-width:960px;margin:0 auto;padding:48px 24px 96px}
+  header h1{font-size:2rem;margin:0 0 4px;letter-spacing:-.01em}
+  header p{color:var(--muted);margin:0}
+  .tag{display:inline-block;font-size:.75rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--acc);background:var(--acc-soft);padding:3px 8px;border-radius:4px;margin-bottom:12px}
+  h2{font-size:1.3rem;margin:48px 0 12px;padding-top:12px;border-top:1px solid var(--line)}
+  h3{font-size:1.05rem;margin:24px 0 8px}
+  p,li{max-width:75ch}
+  code{font-family:var(--mono);font-size:.88em;background:#efede6;padding:1px 5px;border-radius:3px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:14px 0}
+  .warn{background:var(--warn-soft);border-color:#efd3bb}
+  .warn strong{color:var(--warn)}
+  .ok{background:var(--ok-soft);border-color:#c9dfcd}
+  .ok strong{color:var(--ok)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:720px){.grid2{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-size:.93rem;margin:10px 0;background:var(--card)}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-weight:600;background:#f1efe9}
+  .crit{display:grid;grid-template-columns:28px 1fr;gap:10px;margin:12px 0}
+  .crit .n{font-weight:700;color:var(--acc);font-family:var(--mono)}
+  .diagram{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
+  .day{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:14px 0}
+  .day b{display:block}
+  .small{font-size:.88rem;color:var(--muted)}
+  pre{font-family:var(--mono);font-size:.82rem;background:#1f2328;color:#e6e6e6;padding:14px 16px;border-radius:8px;overflow-x:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <span class="tag">Proyecto final · Aprendizaje Profundo</span>
+  <h1>World Model de CoinRun — propuesta</h1>
+  <p>Latente continuo + dinámica temporal condicionada por acción + cabeza de <em>flow matching</em> de pocos pasos. Plan para entregar el viernes 4 de diciembre a las 10:00 p. m.</p>
+</header>
+
+<!-- ============================================================ -->
+<h2>1. Qué se califica realmente</h2>
+<p>El enunciado da 5 de 12 puntos grupales a la <strong>demo</strong>: tiempo real, respuesta a las acciones y consistencia temporal mientras los profesores juegan. La calidad visual por frame no aparece como criterio. Por eso el diseño se ordena por esta prioridad:</p>
+<ol>
+  <li><strong>Que no se degrade</strong> en rollouts largos (sin nuevas observaciones reales).</li>
+  <li><strong>Que responda a la acción</strong>: saltar debe verse como salto, izquierda debe ir a la izquierda.</li>
+  <li><strong>Que corra a ≥15 fps</strong> en la máquina de la demo (medirlo y reportarlo).</li>
+  <li>Recién después: nitidez de sprites, enemigos y moneda.</li>
+</ol>
+<p>Además se exige: split justificado (dependencia temporal y niveles compartidos), error en función del horizonte, ejemplos visuales y <strong>una comparación controlada</strong> de una decisión de diseño.</p>
+<div class="card warn"><strong>Restricción dura:</strong> hoy es lunes 30 de noviembre y quedan 4 días. Cualquier componente que necesite más de ~6 h de GPU para dar algo usable es un riesgo para la demo.</div>
+
+<!-- ============================================================ -->
+<h2>2. Crítica a la idea inicial</h2>
+<p>La idea era: <em>VAE o VQ-VAE → flow matching para generar escenas → RNN con atención para el movimiento</em>. La dirección es buena, pero hay cinco supuestos que conviene corregir antes de escribir código.</p>
+
+<div class="crit"><span class="n">01</span><div>
+<strong>"Generar escenas" y "generar movimiento" no son dos problemas separados.</strong> En un world model el generador <em>es</em> la dinámica: hay que modelar <code>p(z<sub>t+1</sub> | z<sub>≤t</sub>, a<sub>≤t</sub>)</code>. Si el flow matching genera escenas sin estar condicionado por la historia y la acción, y luego una RNN intenta "moverlas", se pierde justamente la continuidad que se evalúa. Lo correcto es que el flow matching sea la <strong>cabeza de muestreo</strong> de la dinámica: la RNN o transformer resume la historia en <code>h<sub>t</sub></code>, y el flow matching muestrea <code>z<sub>t+1</sub></code> condicionado en <code>h<sub>t</sub></code>, <code>a<sub>t</sub></code> y <code>z<sub>t</sub></code>.
+</div></div>
+
+<div class="crit"><span class="n">02</span><div>
+<strong>VQ-VAE y flow matching no encajan bien juntos.</strong> El flow matching transporta densidades <em>continuas</em>. Con VQ-VAE el par natural son tokens discretos con un transformer y entropía cruzada (IRIS, Genie), muestreando en paralelo tipo MaskGIT. Se puede hacer flow sobre los latentes antes de cuantizar, pero entonces la cuantización no aporta nada. <strong>Hay que elegir uno de los dos caminos</strong>: (a) latente continuo con flow matching, o (b) VQ con tokens y clasificación. Esta propuesta va por (a), con (b) como plan alternativo.
+</div></div>
+
+<div class="crit"><span class="n">03</span><div>
+<strong>El mayor riesgo no es la calidad del generador, sino el drift autoregresivo</strong> (exposure bias). Con teacher forcing, el modelo solo ve latentes reales como contexto. En la demo ve sus propias predicciones, que tienen errores; esos errores se acumulan y la escena se derrite en 30 a 100 pasos. Ni el VAE ni el flow matching resuelven esto por sí solos. Lo mitigan dos técnicas baratas: <strong>ruido en el contexto</strong> durante el entrenamiento, con el nivel de ruido como condicionamiento (como en GameNGen), y <strong>fine-tuning con rollouts cortos</strong> sobre las propias predicciones.
+</div></div>
+
+<div class="crit"><span class="n">04</span><div>
+<strong>El flow matching cuesta N evaluaciones por frame.</strong> A 15 fps con 4 pasos de Euler, hay unos 16 ms por paso de red sumando decoder y dinámica. Es viable si la cabeza trabaja en un latente pequeño (16×16) y es una U-Net pequeña. No lo es si se trabaja en píxeles con 50 pasos. El número de pasos tiene que ser un hiperparámetro que se mida, no una suposición.
+</div></div>
+
+<div class="crit"><span class="n">05</span><div>
+<strong>"RNN con atención" es en la práctica un transformer causal pequeño</strong>, o una GRU con atención sobre una ventana. Para tiempo real, una GRU da costo O(1) por paso y memoria ilimitada pero difusa. Un transformer con ventana de K=16 a 32 frames y KV-cache da memoria precisa pero olvida todo lo anterior a la ventana. En CoinRun casi todo lo relevante (posición, cámara, enemigos cercanos) cabe en 1 o 2 segundos, así que la ventana basta. Elegir uno y justificarlo; no hace falta combinar ambos.
+</div></div>
+
+<!-- ============================================================ -->
+<h2>3. Arquitectura propuesta</h2>
+
+<div class="diagram">
+<svg viewBox="0 0 900 330" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="13">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5f5e58"/></marker>
+  </defs>
+  <!-- frames -->
+  <rect x="20" y="40" width="110" height="56" rx="6" fill="#f1efe9" stroke="#c9c6bc"/>
+  <text x="75" y="64" text-anchor="middle" font-weight="600">Frames x≤t</text>
+  <text x="75" y="82" text-anchor="middle" fill="#5f5e58" font-size="11">64×64×3</text>
+  <!-- encoder -->
+  <rect x="170" y="40" width="120" height="56" rx="6" fill="#e7eef6" stroke="#2f5d8a"/>
+  <text x="230" y="64" text-anchor="middle" font-weight="600">Encoder (AE)</text>
+  <text x="230" y="82" text-anchor="middle" fill="#5f5e58" font-size="11">congelado en etapa 2</text>
+  <line x1="130" y1="68" x2="168" y2="68" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <!-- latents -->
+  <rect x="330" y="40" width="120" height="56" rx="6" fill="#f1efe9" stroke="#c9c6bc"/>
+  <text x="390" y="64" text-anchor="middle" font-weight="600">z≤t</text>
+  <text x="390" y="82" text-anchor="middle" fill="#5f5e58" font-size="11">16×16×4 (+ruido σ)</text>
+  <line x1="290" y1="68" x2="328" y2="68" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <!-- actions -->
+  <rect x="330" y="150" width="120" height="44" rx="6" fill="#f1efe9" stroke="#c9c6bc"/>
+  <text x="390" y="177" text-anchor="middle" font-weight="600">acciones a≤t</text>
+  <!-- dynamics -->
+  <rect x="490" y="70" width="150" height="100" rx="6" fill="#e7eef6" stroke="#2f5d8a"/>
+  <text x="565" y="102" text-anchor="middle" font-weight="600">Dinámica</text>
+  <text x="565" y="120" text-anchor="middle" fill="#5f5e58" font-size="11">transformer causal</text>
+  <text x="565" y="136" text-anchor="middle" fill="#5f5e58" font-size="11">ventana K=16, KV-cache</text>
+  <text x="565" y="152" text-anchor="middle" fill="#5f5e58" font-size="11">1 token por frame</text>
+  <line x1="450" y1="72" x2="488" y2="100" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <line x1="450" y1="172" x2="488" y2="145" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <!-- head -->
+  <rect x="690" y="70" width="180" height="100" rx="6" fill="#e8f2ea" stroke="#2e6b3a"/>
+  <text x="780" y="98" text-anchor="middle" font-weight="600">Cabeza FM</text>
+  <text x="780" y="116" text-anchor="middle" fill="#5f5e58" font-size="11">U-Net 16×16, FiLM(h_t, a_t)</text>
+  <text x="780" y="132" text-anchor="middle" fill="#5f5e58" font-size="11">entrada: [z_noisy ‖ z_t]</text>
+  <text x="780" y="148" text-anchor="middle" fill="#5f5e58" font-size="11">1–4 pasos Euler</text>
+  <line x1="640" y1="120" x2="688" y2="120" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <text x="664" y="112" text-anchor="middle" fill="#5f5e58" font-size="11">h_t</text>
+  <!-- skip z_t -->
+  <path d="M450,52 C560,10 700,10 760,68" fill="none" stroke="#2e6b3a" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+  <text x="610" y="22" text-anchor="middle" fill="#2e6b3a" font-size="11">z_t directo (preserva el fondo)</text>
+  <!-- output -->
+  <rect x="690" y="230" width="180" height="56" rx="6" fill="#f1efe9" stroke="#c9c6bc"/>
+  <text x="780" y="254" text-anchor="middle" font-weight="600">ẑ_t+1 → Decoder → x̂_t+1</text>
+  <text x="780" y="272" text-anchor="middle" fill="#5f5e58" font-size="11">a pantalla, upscale 8×</text>
+  <line x1="780" y1="170" x2="780" y2="228" stroke="#5f5e58" marker-end="url(#ar)"/>
+  <!-- loop back -->
+  <path d="M690,258 C420,300 300,250 390,98" fill="none" stroke="#9a4a12" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+  <text x="470" y="300" text-anchor="middle" fill="#9a4a12" font-size="11">bucle autoregresivo: ẑ_t+1 vuelve como contexto (sin observaciones reales)</text>
+</svg>
+</div>
+
+<h3>Etapa 1 — Autoencoder (≈2–4 h de GPU)</h3>
+<ul>
+  <li>Entrada de 64×64×3 y latente de <strong>16×16×4</strong> (downsampling ×4, 1024 floats). Con 8×8 se gana velocidad, pero la moneda, los enemigos y el personaje tienen pocos píxeles y se pierden. Esto conviene verificarlo en la primera hora con reconstrucciones.</li>
+  <li>Pérdida L1 o MSE, más una KL muy pequeña (β≈1e-6) o directamente un AE con normalización del latente. No hace falta GAN ni LPIPS: CoinRun tiene gráficos planos.</li>
+  <li>Normalizar el latente (media 0, desviación 1 por canal) antes de la etapa 2. El flow matching lo necesita.</li>
+</ul>
+
+<h3>Etapa 2 — Dinámica + cabeza (el núcleo que exige el enunciado)</h3>
+<ul>
+  <li><strong>Token por frame:</strong> conv(z<sub>t</sub>) → vector de 512, sumado a embedding(a<sub>t</sub>) y a un embedding del nivel de ruido σ del contexto.</li>
+  <li><strong>Transformer causal:</strong> 4 a 6 capas, d=512, ventana de 16 frames. Produce <code>h<sub>t</sub></code>.</li>
+  <li><strong>Cabeza FM (rectified flow):</strong> se entrena con <code>z<sub>τ</sub> = (1−τ)·ε + τ·z<sub>t+1</sub></code>, con objetivo de velocidad <code>z<sub>t+1</sub> − ε</code>. La U-Net recibe <code>[z<sub>τ</sub> ‖ z<sub>t</sub>]</code> por canales y se modula con FiLM(h<sub>t</sub>, a<sub>t</sub>, τ). Concatenar z<sub>t</sub> espacialmente es clave: la red aprende el <em>cambio</em> (scroll, sprite) en vez de redibujar el nivel completo.</li>
+  <li><strong>Ruido en el contexto:</strong> en entrenamiento, a los z<sub>≤t</sub> del contexto se les suma ruido gaussiano con σ ~ U[0, 0.7] y el modelo recibe σ. En inferencia se usa un σ fijo bajo (≈0.1–0.2). Esto es lo que más evita el drift.</li>
+  <li><strong>Fine-tuning con rollouts (si da el tiempo):</strong> desenrollar 4 a 8 pasos con las propias predicciones, con gradiente solo en el último paso, para reducir el exposure bias.</li>
+</ul>
+
+<pre># pseudocódigo del paso de entrenamiento (etapa 2)
+z = encoder(x).detach()                      # [B, T, 4, 16, 16]
+sigma = rand(B) * 0.7
+z_ctx = z[:, :-1] + sigma[:, None, None, None, None] * randn_like(z[:, :-1])
+h = dyn(z_ctx, a[:, :-1], sigma)             # [B, T-1, 512] causal
+tau = rand(B, T-1); eps = randn_like(z[:, 1:])
+z_tau = (1 - tau) * eps + tau * z[:, 1:]
+v = head(cat([z_tau, z[:, :-1]], ch), cond=(h, a[:, :-1], tau))
+loss = mse(v, z[:, 1:] - eps)</pre>
+
+<h3>Inferencia en la demo</h3>
+<ul>
+  <li>Se arranca con 16 frames reales de contexto, codificados. Desde ahí el bucle se cierra: tecla → acción → transformer con KV-cache → 1 a 4 pasos de Euler → decoder → pygame a 512×512.</li>
+  <li>Timestep fijo de 15 fps (cerca de lo que se siente en Procgen), contador de fps en pantalla y tecla <code>R</code> para reiniciar con un nuevo contexto real.</li>
+  <li>Correr en <code>torch.float16</code>; usar <code>torch.compile</code> si da tiempo. <strong>Confirmar ya qué máquina se usará en la demo</strong>: si es una laptop sin GPU, todo el presupuesto cambia.</li>
+</ul>
+
+<div class="card ok"><strong>Por qué esta arquitectura y no otra:</strong> la dinámica (lo que el enunciado exige entrenar) queda explícita y separada del muestreo. La cabeza determinista y la de flow matching comparten todo lo demás, así que la comparación controlada sale casi gratis. Y el costo por frame es predecible.</div>
+
+<h3>Plan alternativo si el flow matching no converge a tiempo</h3>
+<div class="grid2">
+  <div class="card"><strong>B1 · Cabeza determinista (MSE)</strong><br>Misma red, regresión directa de z<sub>t+1</sub>. Da frames más borrosos en las bifurcaciones (por ejemplo, cuándo aparece un enemigo), pero es estable y muy rápida. <strong>Se entrena primero de todas formas</strong>, como baseline.</div>
+  <div class="card"><strong>B2 · VQ-VAE + tokens</strong><br>Codebook de 512 y 16×16 tokens; el transformer predice los 256 tokens del frame siguiente en paralelo (entropía cruzada por token, 1 o 2 pasos MaskGIT). Es el camino de IRIS y Genie. Solo conviene si el AE continuo produce latentes difíciles.</div>
+</div>
+
+<!-- ============================================================ -->
+<h2>4. Datos y split</h2>
+<ul>
+  <li><strong>Split por episodio y nivel (seed), nunca por frame.</strong> Frames consecutivos son casi idénticos: un split aleatorio por frame filtra el test al train y produce métricas infladas. Agrupar por <code>level_seed</code>: los niveles vistos en train no aparecen en val ni en test. Reportar también un test <em>in-distribution</em> (niveles de train, episodios distintos) para separar la memorización de la generalización.</li>
+  <li><strong>Documentar la configuración del entorno</strong> que usa <code>record.py</code>: <code>distribution_mode</code>, <code>num_levels</code>, <code>start_level</code>, <code>use_backgrounds</code>, <code>restrict_themes</code> y <code>use_monochrome_assets</code>. Todo esto cambia mucho la dificultad visual.</li>
+  <li><strong>Revisar la distribución de acciones.</strong> Procgen expone 15 acciones, pero un humano usa unas 4 a 6 combinaciones, con mucho "derecha" y "derecha+salto". Si "izquierda" casi no aparece, el modelo no responderá a ella en la demo. Remediarlo grabando más con <code>record.py</code>, con episodios deliberadamente variados (ir a la izquierda, quedarse quieto, saltar en el sitio). Una hora de grabación con intención vale más que tres sin ella.</li>
+  <li>Mapear las 15 acciones a las teclas que se usarán en la demo y colapsar las equivalentes.</li>
+  <li>Al hacer las ventanas de entrenamiento, no cruzar fronteras de episodio (reset de nivel).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>5. Evaluación</h2>
+<table>
+  <tr><th>Qué</th><th>Cómo</th><th>Responde a</th></tr>
+  <tr><td>Error vs. horizonte</td><td>PSNR / SSIM / LPIPS en k = 1, 2, 4, 8, 16, 32, 64. Contexto real y acciones reales del episodio de test; graficar curva por k</td><td>"evolución de los errores con el horizonte"</td></tr>
+  <tr><td>Teacher-forced vs. autónomo</td><td>Misma métrica: (a) predicción a 1 paso desde observaciones reales; (b) rollout cerrado</td><td>"predicción desde observaciones reales y generación autónoma"</td></tr>
+  <tr><td>Respuesta a la acción</td><td>Mismo contexto y 3 secuencias de acción (izq / der / salto). Medir el desplazamiento del fondo (cross-correlation horizontal entre frames, porque la cámara sigue al personaje) y comparar contra la dirección esperada. Mostrar las tiras de frames lado a lado</td><td>"respuesta a las acciones"</td></tr>
+  <tr><td>Consistencia de escenario</td><td>Rollout de 200 pasos: % de frames "colapsados" (varianza de píxeles muy baja o LPIPS creciente respecto del frame inicial sin acción); inspección visual de los bloques y la moneda</td><td>"continuidad del escenario"</td></tr>
+  <tr><td>Velocidad</td><td>fps y ms por componente (dinámica / cabeza × N pasos / decoder) en la máquina de la demo, con su CPU y GPU reportadas</td><td>"velocidad de generación"</td></tr>
+</table>
+<p class="small">PSNR a horizontes largos castiga a un modelo estocástico que generó un futuro plausible pero distinto. Hay que decirlo en la exposición: es una limitación conocida de las métricas pixel a pixel y conviene mostrar LPIPS y FVD (si da el tiempo) junto a ellas.</p>
+
+<!-- ============================================================ -->
+<h2>6. Comparación controlada (elegir una, máximo dos)</h2>
+<div class="grid2">
+  <div class="card ok"><strong>Recomendada · Ruido en el contexto: sí vs. no</strong><br>Mismo modelo, misma data, mismas épocas. Se compara la curva de error vs. horizonte y el % de colapso en 200 pasos. Ataca directamente el criterio de consistencia temporal y suele dar una diferencia muy visible y fácil de explicar.</div>
+  <div class="card"><strong>Alternativa · Cabeza determinista vs. flow matching</strong><br>Misma dinámica. Se compara nitidez (LPIPS), comportamiento en bifurcaciones y fps. Sale casi gratis porque el baseline B1 ya existe.</div>
+</div>
+<p>Si sobra una hora: un barrido de <strong>pasos de Euler (1, 2, 4, 8)</strong> contra LPIPS y fps. Es una curva de compromiso calidad-velocidad que se defiende muy bien en la exposición.</p>
+
+<!-- ============================================================ -->
+<h2>7. Plan de 4 días</h2>
+<div class="day"><b>Lun 30 (hoy, tarde)</b>Cargar los datos, split por seed, histograma de acciones. Arrancar la grabación extra con <code>record.py</code> (acciones subrepresentadas). Lanzar el entrenamiento del AE esta noche.</div>
+<div class="day"><b>Mar 1</b>Validar las reconstrucciones del AE (¿se ve la moneda?). Precomputar los latentes. Implementar la dinámica con la cabeza determinista (B1) y entrenarla. <strong>Esqueleto de la demo en pygame funcionando con B1</strong>: así existe una demo aunque todo lo demás falle.</div>
+<div class="day"><b>Mié 2</b>Cabeza FM con ruido en el contexto; entrenar. En paralelo, la ablación sin ruido. Script de evaluación (métricas vs. horizonte y test de respuesta a la acción).</div>
+<div class="day"><b>Jue 3</b>Fine-tuning con rollouts si hace falta. Correr todas las evaluaciones, medir fps en la máquina de la demo y elegir N pasos. Empezar las diapositivas con las figuras reales.</div>
+<div class="day"><b>Vie 4</b>README (entorno, datos, train, eval, demo, fuentes, qué se reutilizó, implementó y entrenó). Pesos subidos y diapositivas en el repo. <strong>Congelar el código antes de las 6 p. m.</strong> y ensayar la demo en la máquina real. Entrega a las 10:00 p. m.</div>
+<p class="small">Si el grupo tiene 3 o más personas, se puede dividir así: (1) datos + AE + evaluación; (2) dinámica + cabezas + entrenamiento; (3) demo + medición de fps + diapositivas. Todos deben poder explicar las tres partes: 8 de los 20 puntos son preguntas individuales.</p>
+
+<!-- ============================================================ -->
+<h2>8. Riesgos y mitigación</h2>
+<table>
+  <tr><th>Riesgo</th><th>Señal temprana</th><th>Mitigación</th></tr>
+  <tr><td>Drift o colapso en el rollout</td><td>A los 30–50 pasos la escena se vuelve borrosa o monocroma</td><td>Ruido en el contexto; fine-tuning con rollouts; σ de inferencia ajustado a mano</td></tr>
+  <tr><td>No responde a acciones raras</td><td>"izquierda" se comporta como NOOP</td><td>Grabar más datos variados; class-balanced sampling de ventanas; dropout de acción (CFG) para reforzar el condicionamiento</td></tr>
+  <tr><td>El AE pierde sprites</td><td>Moneda o enemigos borrosos en la reconstrucción</td><td>Subir a 16×16×8 o ponderar la pérdida en píxeles no-fondo</td></tr>
+  <tr><td>No llega a 15 fps</td><td>Medido en la máquina de la demo</td><td>Bajar a 1–2 pasos Euler; fp16; reducir la U-Net; en el peor caso, cabeza determinista</td></tr>
+  <tr><td>El FM no converge a tiempo</td><td>Pérdida plana el miércoles por la tarde</td><td>Demo con B1 y presentar el FM como experimento</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>9. Preguntas teóricas que conviene tener preparadas</h2>
+<ul>
+  <li>¿Por qué el split por frame filtra información? ¿Qué es exactamente el exposure bias?</li>
+  <li>Flow matching vs. difusión: ¿qué es la trayectoria recta en rectified flow y por qué permite pocos pasos?</li>
+  <li>¿Por qué una regresión MSE produce frames borrosos cuando el futuro es multimodal? (Predice la media condicional.)</li>
+  <li>¿Qué aprende el modelo cuando se le pasa σ como condicionamiento, y por qué eso ayuda en inferencia?</li>
+  <li>VAE vs. VQ-VAE: qué implica un latente continuo frente a uno discreto para el modelo de dinámica.</li>
+  <li>GRU vs. transformer con ventana: memoria, costo por paso y qué se pierde con cada uno.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>10. Referencias base</h2>
+<ul class="small">
+  <li>Ha &amp; Schmidhuber (2018), <em>World Models</em> — VAE + MDN-RNN, el esquema original.</li>
+  <li>Hafner et al. (2023), <em>DreamerV3</em> — RSSM, dinámica latente recurrente.</li>
+  <li>Micheli et al. (2023), <em>IRIS</em> — VQ-VAE + transformer autoregresivo sobre tokens.</li>
+  <li>Alonso et al. (2024), <em>DIAMOND</em> — world model de difusión con pocos pasos, condicionado en frames previos.</li>
+  <li>Valevski et al. (2024), <em>GameNGen</em> — ruido en el contexto contra el drift autoregresivo.</li>
+  <li>Bruce et al. (2024), <em>Genie</em> — incluye un caso de estudio en CoinRun.</li>
+  <li>Lipman et al. (2022), <em>Flow Matching</em>; Liu et al. (2022), <em>Rectified Flow</em>.</li>
+  <li>Li et al. (2024), <em>Autoregressive Image Generation without Vector Quantization</em> — cabeza de difusión sobre un backbone autoregresivo.</li>
+  <li>Cobbe et al. (2019), <em>Procgen Benchmark</em>.</li>
+</ul>
+
+</main>
+</body>
+</html>
