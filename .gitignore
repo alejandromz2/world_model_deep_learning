@@ -1,1 +1,7 @@
 .venv
+__pycache__/
+*.pyc
+
+# dataset y checkpoints: pesados, no se versionan
+data/
+checkpoints/
