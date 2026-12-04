@@ -16,7 +16,9 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from dynamics import Dynamics
-from latent_data import action_weights, list_latent_files, split_latents_by_level_seed, LatentWindowDataset
+from latent_data import (
+    action_loss_weights, action_weights, list_latent_files, split_latents_by_level_seed, LatentWindowDataset,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 LATENT_DIR = ROOT / "data" / "latents"
@@ -31,10 +33,14 @@ def get_device():
     return torch.device("cpu")
 
 
-def rollout_loss(model, z, a, rollout_steps, device):
+def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None):
     """z, a: (B, L, ...) con L == window + 1 (ventanas completas, sin padding).
     ctx_len frames reales de arranque, luego `rollout_steps` predicciones encadenadas;
-    gradiente solo fluye en la última."""
+    gradiente solo fluye en la última.
+
+    action_loss_w (opcional): tensor (n_actions,) con 1/frecuencia_global por acción --
+    pesa el error del frame final por la acción que lo causó (a[:, -2]), para que una
+    acción rara (p. ej. salto) dentro de la ventana no se diluya en la pérdida agregada."""
     b, l = a.shape
     ctx_len = l - rollout_steps
     assert ctx_len >= 1
@@ -53,13 +59,18 @@ def rollout_loss(model, z, a, rollout_steps, device):
 
     pred = z_ctx[:, -1]
     target = z[:, -1]
+    if action_loss_w is not None:
+        w = action_loss_w[a[:, -2]]  # accion real que causo el frame final
+        per_sample = F.mse_loss(pred, target, reduction="none").mean(dim=(1, 2, 3))
+        return (per_sample * w).mean()
     return F.mse_loss(pred, target)
 
 
 def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
-         init_tag="b1_noise", out_tag="b1_rollout_ft"):
+         init_tag="b1_noise", out_tag="b1_rollout_ft", weighted_loss=False,
+         loss_weight_power=0.5, loss_weight_clip_max=10.0):
     device = get_device()
-    print(f"device: {device}  init: {init_tag}  rollout_steps: {rollout_steps}")
+    print(f"device: {device}  init: {init_tag}  rollout_steps: {rollout_steps}  weighted_loss: {weighted_loss}")
 
     stats = np.load(LATENT_DIR / "norm_stats.npz")
     mean, std = stats["mean"], stats["std"]
@@ -81,6 +92,10 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
     train_loader = DataLoader(train_ds, batch_size=batch_size, sampler=sampler)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
 
+    action_loss_w = (action_loss_weights(train_ds.episodes, power=loss_weight_power,
+                                          clip_max=loss_weight_clip_max).to(device)
+                      if weighted_loss else None)
+
     ckpt = torch.load(CKPT_DIR / f"dyn_{init_tag}_latest.pt", map_location=device, weights_only=False)
     model = Dynamics(window=window, d_model=ckpt.get("d_model", 512),
                       n_layers=ckpt.get("n_layers", 4), n_heads=ckpt.get("n_heads", 8)).to(device)
@@ -94,7 +109,7 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
         train_losses = []
         for z, a in train_loader:
             z, a = z.to(device), a.to(device)
-            loss = rollout_loss(model, z, a, rollout_steps, device)
+            loss = rollout_loss(model, z, a, rollout_steps, device, action_loss_w=action_loss_w)
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -102,7 +117,8 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
 
         model.eval()
         with torch.no_grad():
-            val_losses = [rollout_loss(model, z.to(device), a.to(device), rollout_steps, device).item()
+            val_losses = [rollout_loss(model, z.to(device), a.to(device), rollout_steps, device,
+                                        action_loss_w=action_loss_w).item()
                           for z, a in val_loader]
         val_loss = sum(val_losses) / max(1, len(val_losses))
         dt = time.time() - t0
@@ -127,5 +143,10 @@ if __name__ == "__main__":
     p.add_argument("--rollout-steps", type=int, default=4)
     p.add_argument("--init-tag", type=str, default="b1_noise")
     p.add_argument("--out-tag", type=str, default="b1_rollout_ft")
+    p.add_argument("--weighted-loss", action="store_true")
+    p.add_argument("--loss-weight-power", type=float, default=0.5)
+    p.add_argument("--loss-weight-clip-max", type=float, default=10.0)
     args = p.parse_args()
-    main(epochs=args.epochs, rollout_steps=args.rollout_steps, init_tag=args.init_tag, out_tag=args.out_tag)
+    main(epochs=args.epochs, rollout_steps=args.rollout_steps, init_tag=args.init_tag, out_tag=args.out_tag,
+         weighted_loss=args.weighted_loss, loss_weight_power=args.loss_weight_power,
+         loss_weight_clip_max=args.loss_weight_clip_max)

@@ -98,17 +98,27 @@ def action_weights(episodes, n_actions=15, eps=1.0):
     return weights / weights.mean()
 
 
-def action_loss_weights(episodes, n_actions=15, eps=1.0):
-    """1/frecuencia_global por acción (normalizado a media 1), para ponderar la pérdida
-    por-frame según qué acción causa esa transición -- a diferencia de action_weights
-    (que sobremuestrea episodios enteros), esto sube el peso de CADA frame con acción rara
-    dentro de la ventana, en vez de depender de que la ventana muestreada caiga sobre uno."""
+def action_loss_weights(episodes, n_actions=15, eps=1.0, power=0.5, clip_max=10.0):
+    """Peso por acción = (frecuencia_max / frecuencia_accion) ** power, para ponderar la
+    pérdida por-frame según qué acción causa esa transición -- a diferencia de
+    action_weights (que sobremuestrea episodios enteros), esto sube el peso de CADA frame
+    con acción rara dentro de la ventana, en vez de depender de que la ventana muestreada
+    caiga sobre uno.
+
+    La acción más frecuente (normalmente RIGHT) siempre queda en peso 1.0 -- a diferencia
+    de una version anterior que normalizaba a media 1 sobre las 15 clases nominales, lo que
+    hundía el peso de RIGHT a ~0 y le quitaba casi toda señal de gradiente (eso
+    desestabilizó el rollout en una prueba anterior, ver conversación). `power<1` amortigua
+    el desbalance real (que puede ser de >100x) para que acciones rarísimas no dominen la
+    pérdida por completo; `clip_max` acota el techo para evitar inestabilidad."""
     hist = np.zeros(n_actions, dtype=np.float64)
     for e in episodes:
         hist += np.bincount(e["actions"], minlength=n_actions)
-    inv_freq = 1.0 / (hist + eps)
-    inv_freq = inv_freq / inv_freq.mean()
-    return torch.tensor(inv_freq, dtype=torch.float32)
+    max_freq = hist.max()
+    w = (max_freq / (hist + eps)) ** power
+    if clip_max is not None:
+        w = np.minimum(w, clip_max)
+    return torch.tensor(w, dtype=torch.float32)
 
 
 def collate_pad(batch):

@@ -6,7 +6,10 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-RAW_DIRS = ["prime_session1", "prime_session2", "tengosueno_easy1", "tengosueno_easy2"]
+RAW_DIRS = [
+    "prime_session1", "prime_session2", "tengosueno_easy1", "tengosueno_easy2",
+    "tengosueno_hard1", "tengosueno_hard2",
+]
 
 
 def list_episode_files(data_root):
