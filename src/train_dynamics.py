@@ -48,8 +48,9 @@ def run_epoch(model, loader, device, opt=None, context_noise=False, sigma_max=0.
     training = opt is not None
     model.train(training)
     losses = []
-    for z, a, pad_mask in loader:
-        z, a, pad_mask = z.to(device), a.to(device), pad_mask.to(device)
+    for batch in loader:
+        z, a, pad_mask = (x.to(device) for x in batch[:3])
+        anchor = batch[3].to(device) if len(batch) > 3 else None  # limpio: sin ruido de contexto
 
         if context_noise:
             sigma = torch.rand(z.shape[0], device=device) * sigma_max
@@ -58,7 +59,7 @@ def run_epoch(model, loader, device, opt=None, context_noise=False, sigma_max=0.
             sigma = torch.zeros(z.shape[0], device=device)
             z_in = z
 
-        z_hat = model(z_in, a, sigma=sigma, key_padding_mask=pad_mask)
+        z_hat = model(z_in, a, sigma=sigma, key_padding_mask=pad_mask, anchor=anchor)
         loss = masked_mse(z_hat, z, a, pad_mask, action_loss_w=action_loss_w)  # target siempre limpio
 
         if training:
@@ -69,8 +70,8 @@ def run_epoch(model, loader, device, opt=None, context_noise=False, sigma_max=0.
     return sum(losses) / max(1, len(losses))
 
 
-def main(epochs=40, batch_size=32, lr=3e-4, window=16, context_noise=False,
-         balance_actions=True, weighted_loss=False, tag="b1"):
+def main(exclude_data=None, epochs=40, batch_size=32, lr=3e-4, window=16, context_noise=False,
+         balance_actions=True, weighted_loss=False, tag="b1", anchor=False, anchor_max_lag=48):
     device = get_device()
     print(f"device: {device}  tag: {tag}  context_noise: {context_noise}  "
           f"balance_actions: {balance_actions}  weighted_loss: {weighted_loss}")
@@ -79,9 +80,13 @@ def main(epochs=40, batch_size=32, lr=3e-4, window=16, context_noise=False,
     mean, std = stats["mean"], stats["std"]
 
     files = list_latent_files(LATENT_DIR)
+    if exclude_data:  # p. ej. "colab_v2": reproduce un modelo entrenado antes de esos datos
+        pref = tuple(exclude_data.split(","))
+        files = [f for f in files if not f.parent.name.startswith(pref)]
     splits = split_latents_by_level_seed(files)
-    train_ds = LatentWindowDataset(splits["train"], mean, std, window=window)
-    val_ds = LatentWindowDataset(splits["val"], mean, std, window=window)
+    lag = anchor_max_lag if anchor else None
+    train_ds = LatentWindowDataset(splits["train"], mean, std, window=window, anchor_max_lag=lag)
+    val_ds = LatentWindowDataset(splits["val"], mean, std, window=window, anchor_max_lag=lag)
     print(f"episodios train: {len(train_ds)}  val: {len(val_ds)}")
 
     if balance_actions:
@@ -94,7 +99,7 @@ def main(epochs=40, batch_size=32, lr=3e-4, window=16, context_noise=False,
 
     action_loss_w = action_loss_weights(train_ds.episodes).to(device) if weighted_loss else None
 
-    model = Dynamics(window=window).to(device)
+    model = Dynamics(window=window, n_anchor=int(anchor)).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"parámetros: {n_params / 1e6:.1f}M")
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
@@ -113,6 +118,7 @@ def main(epochs=40, batch_size=32, lr=3e-4, window=16, context_noise=False,
         ckpt = {
             "model": model.state_dict(), "mean": mean, "std": std, "window": window,
             "d_model": 512, "n_layers": 4, "n_heads": 8, "context_noise": context_noise,
+            "n_anchor": int(anchor),
         }
         torch.save(ckpt, CKPT_DIR / f"dyn_{tag}_latest.pt")
         if val_loss < best_val:
@@ -129,6 +135,15 @@ if __name__ == "__main__":
     p.add_argument("--no-balance-actions", action="store_true")
     p.add_argument("--weighted-loss", action="store_true")
     p.add_argument("--tag", type=str, default="b1")
+    p.add_argument("--anchor", action="store_true", help="frame ancla real (Dynamics n_anchor=1)")
+    p.add_argument("--anchor-max-lag", type=int, default=48)
+    p.add_argument("--exclude-data", default=None, help="prefijos de dirs a excluir, separados por coma")
+    p.add_argument("--seed", type=int, default=None,
+                   help="semilla de init/muestreo (no cambia el split de datos)")
     args = p.parse_args()
-    main(epochs=args.epochs, context_noise=args.context_noise,
-         balance_actions=not args.no_balance_actions, weighted_loss=args.weighted_loss, tag=args.tag)
+    if args.seed is not None:
+        import random
+        random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
+    main(exclude_data=args.exclude_data, epochs=args.epochs, context_noise=args.context_noise,
+         balance_actions=not args.no_balance_actions, weighted_loss=args.weighted_loss, tag=args.tag,
+         anchor=args.anchor, anchor_max_lag=args.anchor_max_lag)
