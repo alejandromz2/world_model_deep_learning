@@ -1,0 +1,9 @@
+# Entorno principal: entrenamiento, evaluacion y demo (Python 3.11)
+torch>=2.1
+torchvision
+numpy
+pillow
+pygame
+
+# La grabacion con procgen va en un entorno aparte (ver README):
+#   Python 3.10 x86_64, procgen==0.10.7, numpy<2
