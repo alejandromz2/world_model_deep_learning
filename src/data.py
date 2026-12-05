@@ -1,15 +1,41 @@
 """Carga de episodios CoinRun grabados con record.py, split por level_seed y dataset de ventanas."""
 
+import zlib
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-RAW_DIRS = [
+# Dirs humanos originales: su asignacion train/val/test NO debe cambiar al agregar datos
+# nuevos (los checkpoints existentes se entrenaron con ese split).
+BASE_DIRS = [
     "prime_session1", "prime_session2", "tengosueno_easy1", "tengosueno_easy2",
     "tengosueno_hard1", "tengosueno_hard2",
 ]
+EXTRA_PREFIX = "colab_"  # grabaciones scripted de record_scripted.py, autodescubiertas
+_RAW_ROOT = Path(__file__).resolve().parent.parent / "data" / "raw"
+RAW_DIRS = BASE_DIRS + sorted(
+    p.name for p in _RAW_ROOT.glob(EXTRA_PREFIX + "*") if p.is_dir()
+) if _RAW_ROOT.exists() else list(BASE_DIRS)
+
+
+def assign_seed_splits(base_seeds, extra_seeds, val_frac=0.15, test_frac=0.15, seed=0):
+    """base_seeds: mismo shuffle que antes (split historico intacto). extra_seeds (solo los
+    que no estan en base): asignacion estable por hash, independiente de cuantos haya."""
+    seeds = sorted(base_seeds)
+    rng = np.random.RandomState(seed)
+    rng.shuffle(seeds)
+    n = len(seeds)
+    n_test = max(1, int(n * test_frac))
+    n_val = max(1, int(n * val_frac))
+    test = set(seeds[:n_test])
+    val = set(seeds[n_test:n_test + n_val])
+    train = set(seeds[n_test + n_val:])
+    for s in sorted(set(extra_seeds) - set(base_seeds)):
+        u = (zlib.crc32(str(s).encode()) % 10000) / 10000.0
+        (test if u < test_frac else val if u < test_frac + val_frac else train).add(s)
+    return train, val, test
 
 
 def list_episode_files(data_root):
@@ -33,16 +59,9 @@ def load_episode(path):
 def split_by_level_seed(files, val_frac=0.15, test_frac=0.15, seed=0):
     """Agrupa episodios por level_seed y reparte seeds completos entre train/val/test."""
     episodes = [load_episode(f) for f in files]
-    seeds = sorted({e["level_seed"] for e in episodes})
-    rng = np.random.RandomState(seed)
-    rng.shuffle(seeds)
-
-    n = len(seeds)
-    n_test = max(1, int(n * test_frac))
-    n_val = max(1, int(n * val_frac))
-    test_seeds = set(seeds[:n_test])
-    val_seeds = set(seeds[n_test:n_test + n_val])
-    train_seeds = set(seeds[n_test + n_val:])
+    base = {e["level_seed"] for e, f in zip(episodes, files) if Path(f).parent.name in BASE_DIRS}
+    extra = {e["level_seed"] for e, f in zip(episodes, files) if Path(f).parent.name not in BASE_DIRS}
+    train_seeds, val_seeds, test_seeds = assign_seed_splits(base, extra, val_frac, test_frac, seed)
 
     splits = {"train": [], "val": [], "test": []}
     for e, f in zip(episodes, files):

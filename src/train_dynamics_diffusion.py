@@ -15,7 +15,10 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
-from dynamics_diffusion import DiffusionDynamics, alpha_bar
+from dynamics_diffusion import (
+    EDM_P_MEAN, EDM_P_STD, DiffusionDynamics, alpha_bar, edm_coeffs,
+)
+from data import BASE_DIRS
 from latent_data import (
     LatentWindowDataset, action_weights, collate_pad, list_latent_files, split_latents_by_level_seed,
 )
@@ -58,16 +61,22 @@ def diffusion_loss(model, z, a, pad_mask, device, context_noise=False, sigma_max
     z_t = z_in[:, :-1]
     z_target = z[:, 1:]  # limpio
 
+    if model.param == "edm":
+        return edm_loss(model, h_ctx, z_t, z_target, pad_mask, device)
+
     t = torch.rand(b, device=device)  # nivel de ruido del TARGET (denoising), no del contexto
     ab = alpha_bar(t).view(b, 1, 1, 1, 1)
     eps = torch.randn_like(z_target)
     z_noisy = torch.sqrt(ab) * z_target + torch.sqrt(1 - ab) * eps
 
     t_exp = t.view(b, 1).expand(b, l - 1)
-    eps_hat = model.predict_eps(h_ctx, z_t, z_noisy, t_exp)
+    out = model.predict_eps(h_ctx, z_t, z_noisy, t_exp)
 
     target_mask = (~pad_mask[:, 1:]).float().view(b, -1, 1, 1, 1)
-    err = (eps_hat - eps) ** 2 * target_mask
+    if model.param == "x0":  # perdida directa sobre z0 residual (ver DiffusionDynamics)
+        err = (z_t + out - z_target) ** 2 * target_mask
+    else:
+        err = (out - eps) ** 2 * target_mask
 
     if min_snr_gamma is not None:
         snr = (ab / (1 - ab)).clamp(min=1e-8)  # (B,1,1,1,1)
@@ -76,6 +85,23 @@ def diffusion_loss(model, z, a, pad_mask, device, context_noise=False, sigma_max
 
     denom = target_mask.sum() * z.shape[2] * z.shape[3] * z.shape[4]
     return err.sum() / denom.clamp(min=1.0)
+
+
+def edm_loss(model, h_ctx, z_t, z_target, pad_mask, device):
+    """Perdida EDM sobre el residuo y = z_{t+1} - z_t. Con el precondicionamiento, la
+    perdida ponderada lambda(sigma) ||D - y||^2 es igual a ||F - F_target||^2 sin pesos,
+    acotada en todos los niveles de ruido (no la dominan los niveles altos)."""
+    b, l1 = h_ctx.shape[0], h_ctx.shape[1]
+    y = (z_target - z_t).reshape(b * l1, *z_t.shape[2:])
+    sigma = torch.exp(EDM_P_MEAN + EDM_P_STD * torch.randn(b, device=device))
+    sigma = sigma.view(b, 1).expand(b, l1).reshape(-1)  # un sigma por muestra del batch
+    x = y + sigma.view(-1, 1, 1, 1) * torch.randn_like(y)
+    c_skip, c_out, c_in, c_noise = edm_coeffs(sigma)
+    f = model.head(h_ctx.reshape(b * l1, -1), z_t.reshape(b * l1, *z_t.shape[2:]), c_in * x, c_noise)
+    f_target = (y - c_skip * x) / c_out
+    mask = (~pad_mask[:, 1:]).float().reshape(-1, 1, 1, 1)
+    err = (f - f_target) ** 2 * mask
+    return err.sum() / (mask.sum() * y[0].numel()).clamp(min=1.0)
 
 
 def run_epoch(model, loader, device, opt=None, context_noise=False, min_snr_gamma=None):
@@ -95,15 +121,18 @@ def run_epoch(model, loader, device, opt=None, context_noise=False, min_snr_gamm
 
 
 def main(epochs=150, batch_size=32, lr=2e-4, window=16, context_noise=True,
-         balance_actions=True, tag="b1_diffusion", head="concat", min_snr_gamma=None):
+         balance_actions=True, tag="b1_diffusion", head="concat", min_snr_gamma=None, param="eps",
+         no_extra_data=False):
     device = get_device()
     print(f"device: {device}  tag: {tag}  context_noise: {context_noise}  balance_actions: {balance_actions}  "
-          f"head: {head}  min_snr_gamma: {min_snr_gamma}")
+          f"head: {head}  min_snr_gamma: {min_snr_gamma}  param: {param}  no_extra_data: {no_extra_data}")
 
     stats = np.load(LATENT_DIR / "norm_stats.npz")
     mean, std = stats["mean"], stats["std"]
 
     files = list_latent_files(LATENT_DIR)
+    if no_extra_data:  # solo dirs humanos (+ su espejo): control para aislar el efecto de colab_*
+        files = [f for f in files if f.parent.name in BASE_DIRS]
     splits = split_latents_by_level_seed(files)
     train_ds = LatentWindowDataset(splits["train"], mean, std, window=window)
     val_ds = LatentWindowDataset(splits["val"], mean, std, window=window)
@@ -117,7 +146,7 @@ def main(epochs=150, batch_size=32, lr=2e-4, window=16, context_noise=True,
         train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, collate_fn=collate_pad)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, collate_fn=collate_pad)
 
-    model = DiffusionDynamics(window=window, head=head).to(device)
+    model = DiffusionDynamics(window=window, head=head, param=param).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"parametros: {n_params / 1e6:.1f}M")
     opt = torch.optim.AdamW(model.parameters(), lr=lr)
@@ -136,6 +165,7 @@ def main(epochs=150, batch_size=32, lr=2e-4, window=16, context_noise=True,
         ckpt = {
             "model": model.state_dict(), "mean": mean, "std": std, "window": window,
             "d_model": 512, "n_layers": 4, "n_heads": 8, "context_noise": context_noise, "head": head,
+            "param": param, "no_extra_data": no_extra_data,
         }
         torch.save(ckpt, CKPT_DIR / f"dyn_{tag}_latest.pt")
         if val_loss < best_val:
@@ -153,7 +183,9 @@ if __name__ == "__main__":
     p.add_argument("--tag", type=str, default="b1_diffusion")
     p.add_argument("--head", type=str, choices=["concat", "film"], default="concat")
     p.add_argument("--min-snr-gamma", type=float, default=None)
+    p.add_argument("--param", choices=["eps", "x0", "edm"], default="eps")
+    p.add_argument("--no-extra-data", action="store_true")
     args = p.parse_args()
     main(epochs=args.epochs, context_noise=not args.no_context_noise,
          balance_actions=not args.no_balance_actions, tag=args.tag, head=args.head,
-         min_snr_gamma=args.min_snr_gamma)
+         min_snr_gamma=args.min_snr_gamma, param=args.param, no_extra_data=args.no_extra_data)

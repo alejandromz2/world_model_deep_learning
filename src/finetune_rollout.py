@@ -16,6 +16,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from dynamics import Dynamics
+from data import BASE_DIRS
 from latent_data import (
     action_loss_weights, action_weights, list_latent_files, split_latents_by_level_seed, LatentWindowDataset,
 )
@@ -33,10 +34,17 @@ def get_device():
     return torch.device("cpu")
 
 
-def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None):
+def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None, noise_sigma=0.0):
     """z, a: (B, L, ...) con L == window + 1 (ventanas completas, sin padding).
     ctx_len frames reales de arranque, luego `rollout_steps` predicciones encadenadas;
     gradiente solo fluye en la última.
+
+    noise_sigma (opcional): ruido real inyectado en el INPUT del modelo en cada paso del
+    rollout (no se guarda en z_ctx, que sigue limpio) -- debe coincidir con el ruido que
+    se inyecta en inferencia (ver INFER_SIGMA en demo_pygame.py). Sin esto hay un
+    desajuste train/inferencia: entrenamos asumiendo contexto limpio (sigma=0) pero en
+    inferencia inyectamos ruido real para evitar que el rollout converja a un punto fijo
+    -- el modelo nunca vio ese regimen en el fine-tuning de rollout (ver conversacion).
 
     action_loss_w (opcional): tensor (n_actions,) con 1/frecuencia_global por acción --
     pesa el error del frame final por la acción que lo causó (a[:, -2]), para que una
@@ -47,11 +55,12 @@ def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None):
 
     z_ctx = z[:, :ctx_len]
     a_ctx = a[:, :ctx_len]
-    sigma = torch.zeros(b, device=device)  # el contexto YA es "ruidoso": son predicciones propias
+    sigma = torch.full((b,), noise_sigma, device=device)
 
     for step in range(rollout_steps):
         t = ctx_len + step
-        z_hat = model(z_ctx, a_ctx, sigma=sigma)[:, -1]
+        z_in = z_ctx + noise_sigma * torch.randn_like(z_ctx) if noise_sigma > 0 else z_ctx
+        z_hat = model(z_in, a_ctx, sigma=sigma)[:, -1]
         if step < rollout_steps - 1:
             z_hat = z_hat.detach()
         z_ctx = torch.cat([z_ctx, z_hat.unsqueeze(1)], dim=1)
@@ -68,7 +77,7 @@ def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None):
 
 def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
          init_tag="b1_noise", out_tag="b1_rollout_ft", weighted_loss=False,
-         loss_weight_power=0.5, loss_weight_clip_max=10.0):
+         loss_weight_power=0.5, loss_weight_clip_max=10.0, noise_sigma=0.0, no_extra_data=False):
     device = get_device()
     print(f"device: {device}  init: {init_tag}  rollout_steps: {rollout_steps}  weighted_loss: {weighted_loss}")
 
@@ -76,6 +85,8 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
     mean, std = stats["mean"], stats["std"]
 
     files = list_latent_files(LATENT_DIR)
+    if no_extra_data:  # solo dirs humanos (+ espejo), sin colab_*
+        files = [f for f in files if f.parent.name in BASE_DIRS]
     splits = split_latents_by_level_seed(files)
     # solo episodios con largo >= window+1: así cada ventana tiene L == window+1 exacto,
     # sin padding, lo que simplifica el desenrollado.
@@ -109,7 +120,8 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
         train_losses = []
         for z, a in train_loader:
             z, a = z.to(device), a.to(device)
-            loss = rollout_loss(model, z, a, rollout_steps, device, action_loss_w=action_loss_w)
+            loss = rollout_loss(model, z, a, rollout_steps, device, action_loss_w=action_loss_w,
+                                 noise_sigma=noise_sigma)
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -118,7 +130,7 @@ def main(epochs=60, batch_size=32, lr=1e-4, window=16, rollout_steps=4,
         model.eval()
         with torch.no_grad():
             val_losses = [rollout_loss(model, z.to(device), a.to(device), rollout_steps, device,
-                                        action_loss_w=action_loss_w).item()
+                                        action_loss_w=action_loss_w, noise_sigma=noise_sigma).item()
                           for z, a in val_loader]
         val_loss = sum(val_losses) / max(1, len(val_losses))
         dt = time.time() - t0
@@ -146,7 +158,10 @@ if __name__ == "__main__":
     p.add_argument("--weighted-loss", action="store_true")
     p.add_argument("--loss-weight-power", type=float, default=0.5)
     p.add_argument("--loss-weight-clip-max", type=float, default=10.0)
+    p.add_argument("--noise-sigma", type=float, default=0.0)
+    p.add_argument("--no-extra-data", action="store_true")
     args = p.parse_args()
     main(epochs=args.epochs, rollout_steps=args.rollout_steps, init_tag=args.init_tag, out_tag=args.out_tag,
          weighted_loss=args.weighted_loss, loss_weight_power=args.loss_weight_power,
-         loss_weight_clip_max=args.loss_weight_clip_max)
+         loss_weight_clip_max=args.loss_weight_clip_max, noise_sigma=args.noise_sigma,
+         no_extra_data=args.no_extra_data)

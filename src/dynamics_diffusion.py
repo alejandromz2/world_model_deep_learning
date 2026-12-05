@@ -94,8 +94,21 @@ class DiffusionDynamics(nn.Module):
     """Mismo tronco que Dynamics (dynamics.py); `encode` devuelve h por posicion en vez
     de aplicar una cabeza determinista."""
 
-    def __init__(self, latent_channels=4, d_model=512, n_layers=4, n_heads=8, window=16, head="concat"):
+    def __init__(self, latent_channels=4, d_model=512, n_layers=4, n_heads=8, window=16, head="concat",
+                 param="eps"):
+        """param: que predice la cabeza.
+          "eps": ruido (DDPM clasico). Mal condicionado cerca de t=1 con schedule coseno:
+                 z0 = (z - sqrt(1-ab) eps)/sqrt(ab) con ab~0 amplifica el error (ver
+                 sample_next_frame) -- medido: error de z0 ~10-100 a t=0.99.
+          "x0":  z0 residual: z0_hat = z_t + head(...). A t~1 degenera a la regresion
+                 determinista (la media, estable); los pasos de ruido bajo agregan detalle.
+                 Medido: con perdida uniforme termina casi determinista (nitidez cae).
+          "edm": EDM (Karras et al. 2022, como DIAMOND) sobre el residuo y = z_{t+1} - z_t,
+                 con precondicionamiento c_skip/c_out/c_in/c_noise (ver edm_denoise). La
+                 entrada "t" de la cabeza es c_noise = ln(sigma)/4."""
         super().__init__()
+        assert param in ("eps", "x0", "edm")
+        self.param = param
         self.window = window
         self.latent_channels = latent_channels
         self.tokenizer = FrameTokenizer(latent_channels, d_model)
@@ -140,6 +153,37 @@ class DiffusionDynamics(nn.Module):
         return eps_hat.view(b, l, *z_t.shape[2:])
 
 
+# --- EDM -------------------------------------------------------------------------------
+EDM_SIGMA_DATA = 0.56  # std medido de z_{t+1} - z_t en latentes normalizados (train humano)
+EDM_P_MEAN, EDM_P_STD = -1.2, 1.2
+EDM_SIGMA_MIN, EDM_SIGMA_MAX, EDM_RHO = 0.002, 20.0, 7.0
+
+
+def edm_coeffs(sigma, sd=EDM_SIGMA_DATA):
+    """sigma: (N,) -> c_skip, c_out, c_in (N,1,1,1) y c_noise (N,)."""
+    s2 = sigma ** 2
+    c_skip = sd ** 2 / (s2 + sd ** 2)
+    c_out = sigma * sd / torch.sqrt(s2 + sd ** 2)
+    c_in = 1 / torch.sqrt(s2 + sd ** 2)
+    v = lambda c: c.view(-1, 1, 1, 1)
+    return v(c_skip), v(c_out), v(c_in), torch.log(sigma) / 4
+
+
+def edm_denoise(model, h, z_t, x, sigma):
+    """D(x; sigma) = c_skip x + c_out F(c_in x, c_noise): estimacion del residuo limpio.
+    h: (N, d), z_t, x: (N, C, 16, 16), sigma: (N,)."""
+    c_skip, c_out, c_in, c_noise = edm_coeffs(sigma)
+    return c_skip * x + c_out * model.head(h, z_t, c_in * x, c_noise)
+
+
+def edm_sigmas(n_steps, device):
+    """Schedule de Karras (rho=7), de sigma_max a sigma_min, mas un 0 final."""
+    i = torch.arange(n_steps, device=device, dtype=torch.float32)
+    inv = 1 / EDM_RHO
+    s = (EDM_SIGMA_MAX ** inv + i / max(1, n_steps - 1) * (EDM_SIGMA_MIN ** inv - EDM_SIGMA_MAX ** inv)) ** EDM_RHO
+    return torch.cat([s, torch.zeros(1, device=device)])
+
+
 def alpha_bar(t, s=0.008):
     """Schedule coseno (Nichol & Dhariwal 2021), t en [0, 1]. alpha_bar(0) ~= 1 (sin ruido),
     alpha_bar(1) ~= 0 (ruido puro)."""
@@ -147,17 +191,32 @@ def alpha_bar(t, s=0.008):
 
 
 @torch.no_grad()
-def sample_next_frame(model, z_ctx, a_ctx, device, sigma=None, n_steps=8):
+def sample_next_frame(model, z_ctx, a_ctx, device, sigma=None, n_steps=8, clip_z0=6.0):
     """DDIM deterministico (eta=0), eps-prediction. El tronco (transformer) se corre UNA
     sola vez; solo el head se re-evalua por paso de denoising.
 
     z_ctx, a_ctx: (B, L, ...) contexto (igual convencion que Dynamics/World.step: la
     ultima posicion de a_ctx es la accion que lleva al frame a predecir).
+    clip_z0: recorta z0_pred a [-clip_z0, clip_z0] en cada paso (x0-clipping, Ho et al.
+    2020 / Saharia et al. 2022). Sin esto el sampler diverge: alpha_bar(1) ~ 4e-33, asi que
+    en el primer paso (z - sqrt(1-ab) eps_hat) / sqrt(ab) amplifica cualquier error de
+    eps_hat ~x300 (con el clamp ab>=1e-5) y la explosion se propaga a los pasos siguientes.
+    Los latentes normalizados viven en ~[-5.2, 5.2]. None = sin recorte (comportamiento viejo).
     Devuelve z_hat (B, C, 16, 16) -- la prediccion del frame siguiente."""
     b = z_ctx.shape[0]
     h = model.encode(z_ctx, a_ctx, sigma=sigma)
     h_last = h[:, -1]
     z_t_last = z_ctx[:, -1]
+
+    if getattr(model, "param", "eps") == "edm":  # Euler sobre la ODE de EDM, en el residuo
+        sig = edm_sigmas(n_steps, z_ctx.device)
+        x = torch.randn_like(z_t_last) * sig[0]
+        for i in range(n_steps):
+            d_ = edm_denoise(model, h_last, z_t_last, x, sig[i].expand(b))
+            x = x + (sig[i + 1] - sig[i]) * (x - d_) / sig[i]
+        y = x  # tras el ultimo paso (sigma -> 0) x == D
+        z0 = z_t_last + y
+        return z0.clamp(-clip_z0, clip_z0) if clip_z0 is not None else z0
 
     z_noisy = torch.randn_like(z_t_last)
     ts = torch.linspace(1.0, 0.0, n_steps + 1, device=z_ctx.device)
@@ -168,8 +227,16 @@ def sample_next_frame(model, z_ctx, a_ctx, device, sigma=None, n_steps=8):
         ab_cur = alpha_bar(t_cur).view(b, 1, 1, 1).clamp(min=1e-5)
         ab_next = alpha_bar(t_next).view(b, 1, 1, 1)
 
-        eps_hat = model.head(h_last, z_t_last, z_noisy, t_cur)
-        z0_pred = (z_noisy - torch.sqrt(1 - ab_cur) * eps_hat) / torch.sqrt(ab_cur)
+        out = model.head(h_last, z_t_last, z_noisy, t_cur)
+        if getattr(model, "param", "eps") == "x0":
+            z0_pred = z_t_last + out
+            eps_hat = (z_noisy - torch.sqrt(ab_cur) * z0_pred) / torch.sqrt(1 - ab_cur).clamp(min=1e-4)
+        else:
+            eps_hat = out
+            z0_pred = (z_noisy - torch.sqrt(1 - ab_cur) * eps_hat) / torch.sqrt(ab_cur)
+        if clip_z0 is not None:
+            z0_pred = z0_pred.clamp(-clip_z0, clip_z0)
+            eps_hat = (z_noisy - torch.sqrt(ab_cur) * z0_pred) / torch.sqrt(1 - ab_cur)  # consistente con z0 recortado
         z_noisy = torch.sqrt(ab_next) * z0_pred + torch.sqrt(1 - ab_next) * eps_hat
 
     return z0_pred

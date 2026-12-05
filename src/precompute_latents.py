@@ -1,5 +1,6 @@
 """Precomputa latentes del AE (congelado) para todos los episodios y guarda stats de normalización."""
 
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +35,11 @@ def encode_episode(encoder, device, obs, batch_size=256):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only-missing", action="store_true",
+                    help="codificar solo episodios sin latente (p.ej. dirs colab_* nuevos)"
+                         + ("" if "vq" in __file__ else "; NO recalcula norm_stats.npz"))
+    args = ap.parse_args()
     device = get_device()
     print(f"device: {device}")
 
@@ -51,6 +57,9 @@ def main():
     sqsums = np.zeros(4, dtype=np.float64)
     n = 0
 
+    if args.only_missing:
+        files = [f for f in files if not (LATENT_DIR / f.parent.name / f.name).exists()]
+        print(f"--only-missing: {len(files)} episodios por codificar")
     for i, f in enumerate(files):
         ep = load_episode(f)
         z = encode_episode(encoder, device, ep["observations"])  # (T, 4, 16, 16) float32
@@ -73,6 +82,9 @@ def main():
         if (i + 1) % 50 == 0:
             print(f"  {i + 1}/{len(files)} episodios codificados")
 
+    if args.only_missing:
+        print("listo (norm_stats.npz intacto: los checkpoints existentes dependen de el)")
+        return
     mean = sums / n
     var = sqsums / n - mean ** 2
     std = np.sqrt(np.maximum(var, 1e-8))

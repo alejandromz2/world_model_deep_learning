@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from data import RAW_DIRS
+from data import BASE_DIRS, RAW_DIRS, assign_seed_splits
 
 
 def list_latent_files(latent_root):
@@ -23,21 +23,16 @@ def load_latent_episode(path):
             "z": z["z"],  # (T, 4, 16, 16) float16
             "actions": z["actions"],
             "level_seed": int(z["level_seed"]),
+            "source_dir": Path(path).parent.name,
         }
 
 
 def split_latents_by_level_seed(files, val_frac=0.15, test_frac=0.15, seed=0):
     """Mismo criterio que data.split_by_level_seed: seeds completos a cada split."""
     episodes = [load_latent_episode(f) for f in files]
-    seeds = sorted({e["level_seed"] for e in episodes})
-    rng = np.random.RandomState(seed)
-    rng.shuffle(seeds)
-
-    n = len(seeds)
-    n_test = max(1, int(n * test_frac))
-    n_val = max(1, int(n * val_frac))
-    test_seeds = set(seeds[:n_test])
-    val_seeds = set(seeds[n_test:n_test + n_val])
+    base = {e["level_seed"] for e in episodes if e["source_dir"] in BASE_DIRS}
+    extra = {e["level_seed"] for e in episodes if e["source_dir"] not in BASE_DIRS}
+    _, val_seeds, test_seeds = assign_seed_splits(base, extra, val_frac, test_frac, seed)
 
     splits = {"train": [], "val": [], "test": []}
     for e in episodes:

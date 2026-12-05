@@ -1,9 +1,14 @@
 """Demo interactiva: 16 frames reales de contexto -> rollout autorregresivo con la dinámica B1.
 
 Controles: flechas = izquierda/derecha/arriba(salto)/abajo, R = reiniciar con un nuevo
-episodio de contexto real, ESC = salir. Se muestra el fps medido en pantalla.
+episodio de contexto real, 1-9 = cambiar de modelo (reinicia el contexto), ESC = salir.
+
+Uso:
+    python src/demo_pygame.py                                  # modelos por defecto (DEFAULT_TAGS)
+    python src/demo_pygame.py --tags b1_big_rollout_ft_wloss b1_big
 """
 
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -12,16 +17,31 @@ import torch
 
 from autoencoder import Autoencoder
 from dynamics import Dynamics
+from data import BASE_DIRS
 from latent_data import list_latent_files, split_latents_by_level_seed
 
 ROOT = Path(__file__).resolve().parent.parent
 LATENT_DIR = ROOT / "data" / "latents"
 CKPT_DIR = ROOT / "checkpoints"
 
+# modelos que se pueden alternar con las teclas 1..N (ver eval_action_buckets.py):
+DEFAULT_TAGS = [
+    "b1_colab_rollout_ft_plain",     # datos scripted + fine-tune encadenado: mejor fisica real y ~empate/mejor en test humano
+    "b1_colab",                      # solo datos scripted (sin fine-tune encadenado)
+    "b1_big_rollout_ft_plain",       # solo fine-tune encadenado (sin datos scripted)
+    "b1_big",                        # ninguno de los dos (referencia)
+]
+
 SCALE = 8          # 64x64 -> 512x512 en pantalla
 TARGET_FPS = 15
-CONTEXT_LEN = 16   # frames reales con los que arranca cada rollout
-INFER_SIGMA = 0.15  # sigma fijo bajo para modelos entrenados con ruido de contexto
+CONTEXT_LEN = 32   # frames reales con los que arranca cada rollout (= window del modelo,
+# subido de 16 a 32 junto con la dinamica para que el contexto inicial aproveche toda
+# la memoria del modelo desde el primer frame)
+INFER_SIGMA = 0.08  # ruido de contexto REAL inyectado en cada paso (ver step()) y nivel
+# que se le dice al modelo que asuma (consistente con como se entrenamos: sigma de
+# condicionamiento = sigma real del ruido). Mas bajo que el sigma de entrenamiento
+# (0.15) -- un sigma mas chico ya alcanza para romper la convergencia a punto fijo
+# (ver conversacion) con menos riesgo de inducir blur por "incertidumbre" artificial.
 
 # clamp adaptativo del paso latente (mitigacion de exposure bias en INFERENCIA, sin
 # reentrenar nada): acota ||z_hat - z_t|| a K_FACTOR veces el promedio movil de los pasos
@@ -32,6 +52,13 @@ INFER_SIGMA = 0.15  # sigma fijo bajo para modelos entrenados con ruido de conte
 CLAMP_K_FACTOR = 0.8
 CLAMP_EMA_BETA = 0.9
 CLAMP_INIT_SCALE = 10.0
+# piso del EMA: sin esto, el EMA se autoalimenta hacia 0 con el tiempo (cada paso
+# clampeado reduce la referencia del proximo clamp, en espiral) incluso cuando el
+# modelo ya dejo de colapsar genuinamente (gracias a la inyeccion de ruido de abajo)
+# -- confirmado midiendo raw_norm estable (~1.3-1.4) mientras el EMA seguia cayendo a
+# ~0 y ahogaba esa señal sana. El piso evita que el propio mecanismo de seguridad
+# termine asfixiando el movimiento normal tras caminar un rato.
+CLAMP_EMA_FLOOR = 1.5
 
 # red de seguridad: si una accion nunca vista sostenida muchos pasos (p. ej. salto
 # mantenido 15+ frames -- un humano tapea el salto, no lo mantiene asi en los datos de
@@ -101,13 +128,14 @@ def get_device():
 class World:
     """Mantiene el contexto latente (ventana deslizante) y produce frames vía el decoder."""
 
-    def __init__(self, device, ckpt_path=CKPT_DIR / "dyn_b1_big_rollout_ft_wloss_latest.pt"):
-        # checkpoint final: mismo entrenamiento validado (action-weighted sampler +
-        # perdida ponderada por accion, power=0.5 clip_max=10) pero sobre el dataset
-        # ampliado con las grabaciones completas del Drive del curso (708 episodios
-        # reales + espejo horizontal = 1416, contra 200 originales) -- 7x mas datos.
-        # Mejor en corto plazo (K=4/16, el regimen real de juego) y mas lento para
-        # llegar al punto fijo en rollout largo que las versiones con menos datos.
+    def __init__(self, device, tags=None):
+        # checkpoint final: igual receta ganadora (dataset ampliado 1416 episodios +
+        # action-weighted sampler + perdida ponderada por accion + ruido de contexto
+        # real alineado train/inferencia) pero con ventana de atencion ampliada de 16 a
+        # 32 frames -- un detalle de escenario (p. ej. un escalon/profundidad) que ya
+        # salio de la ventana de 16 frames se "olvidaba" y el modelo lo rellenaba con
+        # piso plano generico (ver conversacion). Con 32 frames esa memoria dura el
+        # doble. Validado: ratios 1.0-1.28x en K=4/16/32, estable en 96 pasos sostenidos.
         self.device = device
 
         ae = Autoencoder(latent_channels=4).to(device)
@@ -115,35 +143,58 @@ class World:
         ae.eval()
         self.encoder, self.decoder = ae.encoder, ae.decoder
 
-        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-        self.window = ckpt["window"]
-        self.mean = torch.tensor(ckpt["mean"], device=device).view(1, 1, 4, 1, 1)
-        self.std = torch.tensor(ckpt["std"], device=device).view(1, 1, 4, 1, 1)
-        self.sigma = torch.tensor([INFER_SIGMA if ckpt.get("context_noise") else 0.0], device=device)
-        self.model = Dynamics(
-            window=self.window, d_model=ckpt.get("d_model", 512),
-            n_layers=ckpt.get("n_layers", 4), n_heads=ckpt.get("n_heads", 8),
-        ).to(device)
-        self.model.load_state_dict(ckpt["model"])
-        self.model.eval()
+        self.models = []
+        for tag in tags or DEFAULT_TAGS:
+            path = CKPT_DIR / f"dyn_{tag}_latest.pt"
+            if not path.exists():
+                print(f"(se omite {tag}: no existe {path.name})")
+                continue
+            ckpt = torch.load(path, map_location=device, weights_only=False)
+            model = Dynamics(
+                window=ckpt["window"], d_model=ckpt.get("d_model", 512),
+                n_layers=ckpt.get("n_layers", 4), n_heads=ckpt.get("n_heads", 8),
+            ).to(device)
+            model.load_state_dict(ckpt["model"])
+            model.eval()
+            self.models.append({
+                "tag": tag, "model": model, "window": ckpt["window"],
+                "mean": torch.tensor(ckpt["mean"], device=device).view(1, 1, 4, 1, 1),
+                "std": torch.tensor(ckpt["std"], device=device).view(1, 1, 4, 1, 1),
+                "sigma": torch.tensor([INFER_SIGMA if ckpt.get("context_noise") else 0.0], device=device),
+            })
+            print(f"[{len(self.models)}] {tag}  (ventana {ckpt['window']})")
+        assert self.models, "ningun checkpoint encontrado"
 
         self.test_episodes = self._load_test_episodes()
+        self.select(0, reset=False)
         self.step_ema = CLAMP_INIT_SCALE
         self.last_clamped = False
         self.last_frozen = False
         self.last_raw_norm = 0.0
         self.reset()
 
+    def select(self, i, reset=True):
+        """Activa el modelo i. El contexto inicial usa tantos frames reales como la ventana
+        del modelo (16 o 32), asi cada modelo arranca con la memoria que espera."""
+        m = self.models[i]
+        self.idx, self.tag, self.model = i, m["tag"], m["model"]
+        self.window, self.mean, self.std, self.sigma = m["window"], m["mean"], m["std"], m["sigma"]
+        self.ctx_len = min(CONTEXT_LEN, self.window)
+        if reset:
+            self.reset()
+
     def _load_test_episodes(self):
         files = list_latent_files(LATENT_DIR)
         splits = split_latents_by_level_seed(files)
-        return [e for e in splits["test"] if len(e["actions"]) >= CONTEXT_LEN]
+        # solo test humano (+ espejo): los colab_* scripted no son escenas de juego humano
+        return [e for e in splits["test"]
+                if e["source_dir"] in BASE_DIRS and len(e["actions"]) >= CONTEXT_LEN]
 
     @torch.no_grad()
     def reset(self):
         ep = self.test_episodes[np.random.randint(len(self.test_episodes))]
-        z_real = torch.from_numpy(ep["z"][:CONTEXT_LEN].astype(np.float32)).to(self.device)
-        a_real = torch.from_numpy(ep["actions"][:CONTEXT_LEN].astype(np.int64)).to(self.device)
+        z_real = torch.from_numpy(ep["z"][:self.ctx_len].astype(np.float32)).to(self.device)
+        a_real = torch.from_numpy(ep["actions"][:self.ctx_len].astype(np.int64)).to(self.device)
         z_norm = (z_real.unsqueeze(0) - self.mean[:, 0]) / self.std[:, 0]
         self.z_ctx = z_norm  # (1, L, 4, 16, 16) normalizado
         self.a_ctx = a_real.unsqueeze(0)  # (1, L)
@@ -163,7 +214,14 @@ class World:
         # a_ctx[-1] es la acción que lleva del último frame de contexto al siguiente:
         # la sobreescribe la tecla que el usuario presiona ahora.
         self.a_ctx[:, -1] = action
-        z_in = self.z_ctx[:, -(self.window + 1):]
+        # ruido real de contexto (mismo nivel que el modelo aprendio a tolerar en
+        # entrenamiento, ver context_noise en train_dynamics.py). Clave: rompe la
+        # convergencia a un punto fijo exacto bajo accion sostenida -- un punto fijo
+        # requiere que el input sea identico paso a paso, y el ruido fresco en cada
+        # paso lo impide matematicamente. Se inyecta solo en el INPUT al modelo; el
+        # contexto guardado (self.z_ctx) y lo que se decodifica siguen limpios.
+        z_noisy_in = self.z_ctx + INFER_SIGMA * torch.randn_like(self.z_ctx)
+        z_in = z_noisy_in[:, -(self.window + 1):]
         a_in = self.a_ctx[:, -(self.window + 1):]
         z_hat = self.model(z_in, a_in, sigma=self.sigma)[:, -1]  # predicción del nuevo frame
         z_hat = z_hat.clamp(-HARD_Z_CLIP, HARD_Z_CLIP)  # fuera de esto, garantizado fuera de distribucion
@@ -185,7 +243,10 @@ class World:
         # arriba ya cubre la explosion a ruido de forma mas fundamental, sin ese problema.
         decoded = self._decode(z_hat)
         self.last_frozen = False
-        self.step_ema = CLAMP_EMA_BETA * self.step_ema + (1 - CLAMP_EMA_BETA) * delta.norm().item()
+        self.step_ema = max(
+            CLAMP_EMA_BETA * self.step_ema + (1 - CLAMP_EMA_BETA) * delta.norm().item(),
+            CLAMP_EMA_FLOOR,
+        )
 
         self.z_ctx = torch.cat([self.z_ctx, z_hat.unsqueeze(1)], dim=1)[:, -(self.window + 1):]
         placeholder = torch.zeros_like(self.a_ctx[:, :1])
@@ -205,13 +266,16 @@ class World:
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tags", nargs="+", default=None, help="checkpoints dyn_<tag>_latest.pt (teclas 1..N)")
+    args = ap.parse_args()
     device = get_device()
     print(f"device: {device}")
-    world = World(device)
+    world = World(device, tags=args.tags)
 
     pygame.init()
-    screen = pygame.display.set_mode((64 * SCALE, 64 * SCALE + 60))
-    pygame.display.set_caption("World Model CoinRun - demo B1")
+    screen = pygame.display.set_mode((64 * SCALE, 64 * SCALE + 84))
+    pygame.display.set_caption(f"World Model CoinRun - [{world.idx + 1}] {world.tag}")
     clock = pygame.time.Clock()
     font = pygame.font.SysFont("monospace", 18)
 
@@ -225,6 +289,9 @@ def main():
                     running = False
                 elif event.key == pygame.K_r:
                     world.reset()
+                elif pygame.K_1 <= event.key <= pygame.K_9 and event.key - pygame.K_1 < len(world.models):
+                    world.select(event.key - pygame.K_1)
+                    pygame.display.set_caption(f"World Model CoinRun - [{world.idx + 1}] {world.tag}")
 
         keys = pygame.key.get_pressed()
         action = action_from_keys(keys)
@@ -253,9 +320,12 @@ def main():
                 f"estancado={world.stagnant_frames:2d}/{STAGNATION_FRAMES_LIMIT}",
                 True, (255, 220, 120) if world.last_clamped else (150, 150, 150),
             )
-        pygame.draw.rect(screen, (0, 0, 0), (0, 64 * SCALE, 64 * SCALE, 60))
-        screen.blit(hud, (8, 64 * SCALE + 6))
-        screen.blit(debug, (8, 64 * SCALE + 30))
+        model_line = font.render(f"[{world.idx + 1}/{len(world.models)}] {world.tag}  (1-{len(world.models)} cambia)",
+                                 True, (120, 200, 255))
+        pygame.draw.rect(screen, (0, 0, 0), (0, 64 * SCALE, 64 * SCALE, 84))
+        screen.blit(model_line, (8, 64 * SCALE + 6))
+        screen.blit(hud, (8, 64 * SCALE + 30))
+        screen.blit(debug, (8, 64 * SCALE + 54))
 
         pygame.display.flip()
         clock.tick(TARGET_FPS)
