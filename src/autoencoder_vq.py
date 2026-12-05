@@ -3,7 +3,7 @@
 codice de K vectores -> 64x64x3. Codice actualizado por EMA (mas estable que solo
 commitment loss).
 
-Motivacion (ver conversacion): la cabeza de dinamica B1 (regresion continua, MSE)
+Motivacion (ver arquitectura_actual.html, seccion 06): la cabeza de dinamica B1 (regresion continua, MSE)
 promedia el futuro cuando hay incertidumbre (acciones raras, pocas muestras) -- eso
 decodifica a una escena fuera de manifold. Con un codice discreto, la dinamica predice
 una DISTRIBUCION categorica sobre el codice (cross-entropy) en vez de regresionar: puede

@@ -30,14 +30,14 @@ DEFAULT_TAGS = ["b1_v2_rollout_ft_plain"]
 
 SCALE = 8          # 64x64 -> 512x512 en pantalla
 TARGET_FPS = 15
-CONTEXT_LEN = 32   # frames reales con los que arranca cada rollout (= window del modelo,
-# subido de 16 a 32 junto con la dinamica para que el contexto inicial aproveche toda
-# la memoria del modelo desde el primer frame)
+CONTEXT_LEN = 32   # tope de frames reales con los que arranca cada rollout. Se usa
+# min(CONTEXT_LEN, window) (ver select()): el modelo de la demo tiene ventana 16, asi que
+# arranca con 16 frames reales; el tope de 32 solo aplica a checkpoints de ventana 32.
 INFER_SIGMA = 0.08  # ruido de contexto REAL inyectado en cada paso (ver step()) y nivel
-# que se le dice al modelo que asuma (consistente con como se entrenamos: sigma de
-# condicionamiento = sigma real del ruido). Mas bajo que el sigma de entrenamiento
-# (0.15) -- un sigma mas chico ya alcanza para romper la convergencia a punto fijo
-# (ver conversacion) con menos riesgo de inducir blur por "incertidumbre" artificial.
+# que se le dice al modelo que asuma (sigma de condicionamiento = sigma real del ruido).
+# En entrenamiento el ruido es sigma ~ U[0, 0.7] y en evaluacion se usa 0.15; en la demo
+# basta 0.08 para romper la convergencia a un punto fijo, con menos riesgo de borronear
+# la imagen.
 
 # clamp adaptativo del paso latente (mitigacion de exposure bias en INFERENCIA, sin
 # reentrenar nada): acota ||z_hat - z_t|| a K_FACTOR veces el promedio movil de los pasos
@@ -74,10 +74,10 @@ HARD_Z_CLIP = 8.0
 # limitacion real del modelo (B1 determinista), no un bug de inferencia: en rollouts
 # autorregresivos muy largos con la MISMA accion sostenida (150+ pasos, ~10-15s de juego),
 # converge a un punto fijo y deja de cambiar -- confirmado midiendo el delta SIN clamp,
-# que tambien cae a ~0 por cuenta propia. No se encontro una mitigacion de entrenamiento
-# efectiva a tiempo (ver conversacion). Mitigacion de inferencia: si el cambio real se
-# mantiene degenerado muchos frames seguidos, reiniciar el contexto con un aviso visible
-# en vez de dejar la demo mostrando una imagen fija indefinidamente.
+# que tambien cae a ~0 por cuenta propia. Los datos scripted v2 (quietud y empuje contra
+# paredes de 16 a 48 pasos) atenuan la erosion de escenas estaticas, pero no eliminan
+# este limite. En la demo no hay reinicio automatico (se sentia como un bug): se cuentan
+# los frames estancados y se muestran en el HUD, y el usuario reinicia con R.
 STAGNATION_NORM_THRESH = 0.05
 STAGNATION_FRAMES_LIMIT = 45  # ~3s a 15fps
 
@@ -125,13 +125,12 @@ class World:
     """Mantiene el contexto latente (ventana deslizante) y produce frames vía el decoder."""
 
     def __init__(self, device, tags=None):
-        # checkpoint final: igual receta ganadora (dataset ampliado 1416 episodios +
-        # action-weighted sampler + perdida ponderada por accion + ruido de contexto
-        # real alineado train/inferencia) pero con ventana de atencion ampliada de 16 a
-        # 32 frames -- un detalle de escenario (p. ej. un escalon/profundidad) que ya
-        # salio de la ventana de 16 frames se "olvidaba" y el modelo lo rellenaba con
-        # piso plano generico (ver conversacion). Con 32 frames esa memoria dura el
-        # doble. Validado: ratios 1.0-1.28x en K=4/16/32, estable en 96 pasos sostenidos.
+        # Por defecto carga b1_v2_rollout_ft_plain (DEFAULT_TAGS): ventana de 16 frames,
+        # entrenado con datos humanos, su espejo y los scripted v1 y v2, con ruido de
+        # contexto sigma ~ U[0, 0.7], y luego fine-tune encadenado (13 frames reales y 4
+        # predichos, perdida solo en el ultimo paso). Sin perdida ponderada por accion.
+        # Cada checkpoint trae su propia ventana y normalizacion; con --tags se cargan
+        # varios y se cambia entre ellos con las teclas 1..N.
         self.device = device
 
         ae = Autoencoder(latent_channels=4).to(device)

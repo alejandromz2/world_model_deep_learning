@@ -4,7 +4,7 @@ la diferencia es la perdida: eps-prediction (DDPM/DDIM, schedule coseno) en vez 
 directo sobre z_{t+1}.
 
 Nota: no reusa action_loss_weights (ponderacion por-frame) -- en el modelo B1 determinista
-esa intervencion desestabilizo el rollout (ver conversacion), asi que acá nos quedamos solo
+esa intervencion desestabilizo el rollout (ver arquitectura_actual.html, seccion 06), asi que acá nos quedamos solo
 con el oversampling de episodios por accion rara (action_weights), que si ayudo.
 """
 import argparse

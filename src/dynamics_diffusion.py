@@ -2,7 +2,7 @@
 que dynamics.py, pero la cabeza B1 (regresion determinista, MSE) se reemplaza por una
 cabeza de denoising condicionada (DDIM, eps-prediction, schedule coseno).
 
-Motivacion (ver conversacion/propuesta): el head determinista promedia el futuro cuando
+Motivacion (ver propuesta_world_model_coinrun.html y arquitectura_actual.html, seccion 06): el head determinista promedia el futuro cuando
 hay incertidumbre -- eso es justo lo que se observo al saltar: pocas muestras de esa
 accion en los datos, futuro ambiguo, y la regresion a MSE produce un z fuera de manifold
 que decodifica a una escena distinta. Un head de diffusion puede "limpiar" iterativamente

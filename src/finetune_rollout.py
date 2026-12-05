@@ -45,7 +45,7 @@ def rollout_loss(model, z, a, rollout_steps, device, action_loss_w=None, noise_s
     se inyecta en inferencia (ver INFER_SIGMA en demo_pygame.py). Sin esto hay un
     desajuste train/inferencia: entrenamos asumiendo contexto limpio (sigma=0) pero en
     inferencia inyectamos ruido real para evitar que el rollout converja a un punto fijo
-    -- el modelo nunca vio ese regimen en el fine-tuning de rollout (ver conversacion).
+    -- el modelo nunca vio ese regimen en el fine-tuning de rollout (ver arquitectura_actual.html, seccion 06).
 
     action_loss_w (opcional): tensor (n_actions,) con 1/frecuencia_global por acción --
     pesa el error del frame final por la acción que lo causó (a[:, -2]), para que una
