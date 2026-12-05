@@ -52,9 +52,14 @@ class LatentWindowDataset(Dataset):
     en cada acceso (equivale a aumentar el dataset por época).
     """
 
-    def __init__(self, episodes, mean, std, window=16):
+    def __init__(self, episodes, mean, std, window=16, anchor_max_lag=None):
+        """anchor_max_lag: si no es None, cada item devuelve ademas un frame ancla REAL
+        tomado entre 0 y anchor_max_lag pasos antes del inicio de la ventana (ver
+        Dynamics(n_anchor=1)). Asi el modelo aprende a usar anclas de distinta antiguedad,
+        como en inferencia, donde el ancla queda fija mientras el rollout avanza."""
         self.episodes = [e for e in episodes if len(e["actions"]) >= 2]
         self.window = window
+        self.anchor_max_lag = anchor_max_lag
         self.mean = mean.reshape(1, 4, 1, 1).astype(np.float32)
         self.std = std.reshape(1, 4, 1, 1).astype(np.float32)
 
@@ -68,9 +73,15 @@ class LatentWindowDataset(Dataset):
         t = len(a)
         length = min(self.window + 1, t)
         start = 0 if t <= length else np.random.randint(0, t - length + 1)
+        anchor = None
+        if self.anchor_max_lag is not None:
+            anchor = z[max(0, start - np.random.randint(0, self.anchor_max_lag + 1))]
+            anchor = (anchor - self.mean[0]) / self.std[0]
         z = z[start:start + length]
         a = a[start:start + length]
         z = (z - self.mean) / self.std
+        if anchor is not None:
+            return torch.from_numpy(z), torch.from_numpy(a), torch.from_numpy(anchor)
         return torch.from_numpy(z), torch.from_numpy(a)
 
 
@@ -118,16 +129,19 @@ def action_loss_weights(episodes, n_actions=15, eps=1.0, power=0.5, clip_max=10.
 
 def collate_pad(batch):
     """Pad a la derecha hasta la secuencia más larga del batch; devuelve máscara de padding."""
-    lens = [z.shape[0] for z, _ in batch]
+    lens = [item[0].shape[0] for item in batch]
     maxlen = max(lens)
     bsz = len(batch)
     z0 = batch[0][0]
     z = torch.zeros(bsz, maxlen, *z0.shape[1:], dtype=z0.dtype)
     a = torch.zeros(bsz, maxlen, dtype=torch.long)
     pad_mask = torch.ones(bsz, maxlen, dtype=torch.bool)  # True = posición de padding
-    for i, (zi, ai) in enumerate(batch):
+    for i, item in enumerate(batch):
+        zi, ai = item[0], item[1]
         length = zi.shape[0]
         z[i, :length] = zi
         a[i, :length] = ai
         pad_mask[i, :length] = False
+    if len(batch[0]) == 3:  # con frame ancla
+        return z, a, pad_mask, torch.stack([item[2] for item in batch])
     return z, a, pad_mask

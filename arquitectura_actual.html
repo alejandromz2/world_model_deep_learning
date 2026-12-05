@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arquitectura actual: World Model de CoinRun</title>
+<style>
+  :root {
+    --bg: #f3f5f7; --surface: #ffffff; --surface-2: #eceff3; --fg: #121722; --muted: #5b6672;
+    --accent: #b9791f; --accent-2: #2f7a8c; --border: #dde2e8; --good: #2e8b57; --bad: #c94a4a;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --surface: #141b24; --surface-2: #192230; --fg: #e6edf3; --muted: #8b98a5;
+      --accent: #e3ab5a; --accent-2: #5fc3d6; --border: #263142; --good: #5fbd87; --bad: #e08080;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); line-height: 1.55;
+         font-family: "Inter", -apple-system, system-ui, sans-serif; padding: 0 16px; }
+  h1, h2, h3 { font-family: "Space Grotesk", "Inter", sans-serif; letter-spacing: -0.01em; text-wrap: balance; }
+  .mono, code { font-family: "JetBrains Mono", ui-monospace, "SF Mono", monospace; font-size: 0.88em; }
+  code { background: var(--surface-2); padding: 0.1em 0.35em; border-radius: 4px; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 2.5rem 0 5rem; }
+  header { border-bottom: 1px solid var(--border); padding-bottom: 1.8rem; margin-bottom: 2.2rem; }
+  .eyebrow { font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: clamp(1.6rem, 4vw, 2.3rem); margin: 0.6rem 0 0.5rem; }
+  .subtitle { color: var(--muted); max-width: 64ch; margin: 0; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.8rem; margin-top: 1.4rem; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.8rem 1rem; }
+  .kpi b { display: block; font-size: 1.35rem; font-family: "Space Grotesk", sans-serif; }
+  .kpi span { font-size: 0.8rem; color: var(--muted); }
+  section { margin-top: 2.8rem; }
+  h2 { font-size: 1.35rem; margin: 0 0 0.3rem; }
+  h2 .n { color: var(--accent); margin-right: 0.4rem; }
+  .lead { color: var(--muted); margin: 0 0 1.1rem; max-width: 70ch; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.2rem 1.3rem; }
+  .diagram { overflow-x: auto; }
+  .diagram svg { display: block; min-width: 820px; width: 100%; height: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.win td { background: color-mix(in srgb, var(--good) 10%, transparent); font-weight: 600; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+  .stage { border-left: 3px solid var(--accent-2); padding: 0.2rem 0 0.2rem 1rem; }
+  .stage h3 { margin: 0 0 0.3rem; font-size: 1.02rem; }
+  .stage p, .stage ul { margin: 0.2rem 0; font-size: 0.92rem; }
+  ul { padding-left: 1.2rem; }
+  .tag { display: inline-block; font-size: 0.72rem; padding: 0.1rem 0.5rem; border-radius: 999px;
+         border: 1px solid var(--border); color: var(--muted); margin-right: 0.3rem; }
+  .bad { color: var(--bad); } .good { color: var(--good); }
+  .callout { border: 1px solid var(--accent); border-radius: 10px; padding: 1rem 1.2rem;
+             background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+  footer { margin-top: 3rem; color: var(--muted); font-size: 0.82rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+  /* svg */
+  .box { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+  .box-a { fill: color-mix(in srgb, var(--accent-2) 14%, var(--surface)); stroke: var(--accent-2); stroke-width: 1.5; }
+  .box-b { fill: color-mix(in srgb, var(--accent) 14%, var(--surface)); stroke: var(--accent); stroke-width: 1.5; }
+  .t { fill: var(--fg); font: 600 13px "Inter", system-ui, sans-serif; }
+  .s { fill: var(--muted); font: 11px "JetBrains Mono", ui-monospace, monospace; }
+  .lbl { fill: var(--muted); font: 600 10.5px "Inter", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }
+  .ar { stroke: var(--muted); stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+  .ar-loop { stroke: var(--accent); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrowA); }
+  .region { fill: none; stroke: var(--border); stroke-dasharray: 4 4; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <span class="eyebrow">Estado al 5 dic 2026 · modelo de la demo</span>
+  <h1>Arquitectura actual del world model de CoinRun</h1>
+  <p class="subtitle">Autoencoder convolucional congelado + transformer causal sobre latentes, con cabeza
+    determinista residual. Checkpoint <code>dyn_b1_v2_rollout_ft_plain</code>: entrenado con datos
+    humanos, su espejo y datos scripted de procgen (v1 y v2), y luego ajustado encadenando sus propias predicciones.</p>
+  <div class="kpis">
+    <div class="kpi"><b>16.5 M</b><span>parámetros (AE 0.56 M + dinámica 15.9 M)</span></div>
+    <div class="kpi"><b>4×16×16</b><span>latente por frame (de 64×64×3)</span></div>
+    <div class="kpi"><b>16 frames</b><span>ventana de contexto causal</span></div>
+    <div class="kpi"><b>0.271</b><span>MSE latente a k=8, test humano</span></div>
+    <div class="kpi"><b>0.096</b><span>MSE "quieto" pasos 17–31 (antes 0.137)</span></div>
+  </div>
+</header>
+
+<section>
+  <h2><span class="n">01</span>Flujo de un paso</h2>
+  <p class="lead">El encoder solo se usa al inicio, para codificar el contexto real; después todo ocurre en el espacio latente. El modelo predice
+    el siguiente latente a partir de los 16 anteriores y las acciones; el decoder solo se usa para mostrarlo.
+    La predicción se agrega al contexto y se vuelve a usar (rollout autorregresivo).</p>
+  <div class="card diagram">
+    <svg viewBox="0 0 900 430" role="img" aria-label="Diagrama del flujo: frame, encoder, latente, tokenizer, transformer causal, cabeza B1, latente predicho, decoder, frame">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" style="fill: var(--muted)"/></marker>
+        <marker id="arrowA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" style="fill: var(--accent)"/></marker>
+      </defs>
+
+      <!-- etapa 1 -->
+      <rect class="region" x="10" y="20" width="180" height="390" rx="10"/>
+      <text class="lbl" x="22" y="40">Etapa 1 · AE (congelado)</text>
+      <rect class="box" x="30" y="60" width="140" height="56" rx="8"/>
+      <text class="t" x="100" y="84" text-anchor="middle">Frame real</text>
+      <text class="s" x="100" y="102" text-anchor="middle">64×64×3</text>
+      <rect class="box-a" x="30" y="150" width="140" height="70" rx="8"/>
+      <text class="t" x="100" y="176" text-anchor="middle">Encoder</text>
+      <text class="s" x="100" y="194" text-anchor="middle">3 conv · 0.28 M</text>
+      <text class="s" x="100" y="208" text-anchor="middle">solo para el contexto</text>
+      <rect class="box" x="30" y="254" width="140" height="56" rx="8"/>
+      <text class="t" x="100" y="278" text-anchor="middle">z₀…z₁₅</text>
+      <text class="s" x="100" y="296" text-anchor="middle">4×16×16, normalizado</text>
+      <path class="ar" d="M100 116 V148"/>
+      <path class="ar" d="M100 220 V252"/>
+      <path class="ar" d="M170 282 H232"/>
+
+      <!-- etapa 2 -->
+      <rect class="region" x="215" y="20" width="460" height="390" rx="10"/>
+      <text class="lbl" x="227" y="40">Etapa 2 · dinámica latente (15.9 M)</text>
+      <rect class="box-a" x="235" y="254" width="150" height="56" rx="8"/>
+      <text class="t" x="310" y="278" text-anchor="middle">FrameTokenizer</text>
+      <text class="s" x="310" y="296" text-anchor="middle">conv 16→4 · 1.27 M</text>
+
+      <rect class="box" x="235" y="340" width="150" height="54" rx="8"/>
+      <text class="t" x="310" y="362" text-anchor="middle">+ embeddings</text>
+      <text class="s" x="310" y="380" text-anchor="middle">acción · posición · σ</text>
+
+      <rect class="box-b" x="420" y="150" width="235" height="160" rx="10"/>
+      <text class="t" x="432" y="178">Transformer causal</text>
+      <text class="s" x="432" y="198">4 capas · 8 cabezas · d=512</text>
+      <text class="s" x="432" y="214">pre-norm · GELU · sin dropout</text>
+      <text class="s" x="432" y="230">máscara causal · 12.6 M</text>
+      <g>
+        <rect x="440" y="250" width="22" height="40" rx="3" style="fill: var(--surface); stroke: var(--accent)"/>
+        <rect x="468" y="250" width="22" height="40" rx="3" style="fill: var(--surface); stroke: var(--accent)"/>
+        <rect x="496" y="250" width="22" height="40" rx="3" style="fill: var(--surface); stroke: var(--accent)"/>
+        <text class="s" x="537" y="274" text-anchor="middle">…</text>
+        <rect x="556" y="250" width="22" height="40" rx="3" style="fill: var(--surface); stroke: var(--accent)"/>
+        <rect x="590" y="250" width="56" height="40" rx="3" style="fill: color-mix(in srgb, var(--accent) 25%, var(--surface)); stroke: var(--accent)"/>
+        <text class="s" x="618" y="274" text-anchor="middle">h₁₅</text>
+      </g>
+      <path class="ar" d="M310 254 V232 Q310 230 312 230 H418"/>
+      <path class="ar" d="M310 340 V312"/>
+
+      <rect class="box-a" x="420" y="60" width="235" height="62" rx="8"/>
+      <text class="t" x="537" y="84" text-anchor="middle">Cabeza B1 (residual)</text>
+      <text class="s" x="537" y="102" text-anchor="middle">ẑ₁₆ = z₁₅ + Δ(h₁₅, z₁₅) · 1.73 M</text>
+      <path class="ar" d="M640 250 V124"/>
+
+      <!-- salida -->
+      <rect class="region" x="700" y="20" width="190" height="390" rx="10"/>
+      <text class="lbl" x="712" y="40">Salida</text>
+      <rect class="box" x="720" y="60" width="150" height="62" rx="8"/>
+      <text class="t" x="795" y="84" text-anchor="middle">ẑ₁₆</text>
+      <text class="s" x="795" y="102" text-anchor="middle">4×16×16</text>
+      <path class="ar" d="M655 91 H718"/>
+      <rect class="box-a" x="720" y="150" width="150" height="62" rx="8"/>
+      <text class="t" x="795" y="176" text-anchor="middle">Decoder (AE)</text>
+      <text class="s" x="795" y="194" text-anchor="middle">2 deconv · 0.28 M</text>
+      <path class="ar" d="M795 122 V148"/>
+      <rect class="box" x="720" y="240" width="150" height="56" rx="8"/>
+      <text class="t" x="795" y="264" text-anchor="middle">Frame mostrado</text>
+      <text class="s" x="795" y="282" text-anchor="middle">64×64 → 512×512</text>
+      <path class="ar" d="M795 212 V238"/>
+
+      <!-- loop -->
+      <path class="ar-loop" d="M870 91 Q888 91 888 110 V405 Q888 420 870 420 H200 Q190 420 190 408 V300 Q190 290 200 290 H232"/>
+      <text class="s" x="540" y="404" text-anchor="middle" style="fill: var(--accent)">ẑ₁₆ entra al contexto · la ventana se desliza · se repite cada frame</text>
+    </svg>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">02</span>Componentes</h2>
+  <p class="lead">Tamaños medidos sobre el código (<code>src/autoencoder.py</code>, <code>src/dynamics.py</code>).</p>
+  <div class="card">
+  <table>
+    <thead><tr><th>Componente</th><th>Qué hace</th><th>Forma</th><th class="num">Parámetros</th></tr></thead>
+    <tbody>
+      <tr><td>Encoder</td><td>Conv 4×4 s2 (64→32), conv 4×4 s2 (32→16), conv 3×3, conv 1×1. GroupNorm + SiLU.</td><td class="mono">3×64×64 → 4×16×16</td><td class="num">0.28 M</td></tr>
+      <tr><td>Decoder</td><td>Espejo del encoder con ConvTranspose y sigmoide final.</td><td class="mono">4×16×16 → 3×64×64</td><td class="num">0.28 M</td></tr>
+      <tr><td>Normalización</td><td>Media y desvío por canal sobre train (<code>norm_stats.npz</code>), fijos desde la etapa 1.</td><td class="mono">4 canales</td><td class="num">—</td></tr>
+      <tr><td>FrameTokenizer</td><td>3 conv (16→8→4) + lineal: un token por frame.</td><td class="mono">4×16×16 → 512</td><td class="num">1.27 M</td></tr>
+      <tr><td>Embeddings</td><td>Acción (15 combos), posición aprendida (17), σ del ruido de contexto vía MLP. Se suman al token.</td><td class="mono">512</td><td class="num">0.27 M</td></tr>
+      <tr><td>Transformer</td><td>4 capas pre-norm, 8 cabezas, FFN 2048, GELU, máscara causal.</td><td class="mono">L×512 → L×512</td><td class="num">12.61 M</td></tr>
+      <tr><td>Cabeza B1</td><td>h → mapa 4×4 → deconv a 16×16, concat con z<sub>t</sub>, conv → Δ. Salida z<sub>t</sub>+Δ.</td><td class="mono">512 + 4×16×16 → 4×16×16</td><td class="num">1.73 M</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">03</span>Entrenamiento en tres etapas</h2>
+  <p class="lead">El AE se entrena una vez y queda congelado. La dinámica se entrena sobre latentes precalculados.</p>
+  <div class="grid2">
+    <div class="card stage">
+      <h3>1 · Autoencoder</h3>
+      <p>Reconstrucción MSE sobre frames de train humano. Fija el espacio latente y su normalización.</p>
+      <p><span class="tag">ae_latest.pt</span></p>
+    </div>
+    <div class="card stage">
+      <h3>2 · Dinámica (teacher forcing)</h3>
+      <ul>
+        <li>MSE de ẑ<sub>t+1</sub> contra z<sub>t+1</sub> real, en ventanas de 17 frames.</li>
+        <li>Ruido de contexto σ~U[0, 0.7] sobre la entrada; el target sigue limpio.</li>
+        <li>Muestreo de episodios balanceado por acciones raras.</li>
+        <li>40 épocas, AdamW 3e-4, batch 32.</li>
+      </ul>
+      <p><span class="tag">dyn_b1_v2</span></p>
+    </div>
+    <div class="card stage">
+      <h3>3 · Fine-tune encadenado</h3>
+      <ul>
+        <li>13 frames reales de contexto y 4 predicciones encadenadas con sus propias salidas.</li>
+        <li>Pérdida solo en el último paso; los anteriores sin gradiente.</li>
+        <li>Sin ponderación de pérdida ni ruido inyectado. 60 épocas, lr 1e-4.</li>
+      </ul>
+      <p><span class="tag">dyn_b1_v2_rollout_ft_plain</span></p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">04</span>Datos</h2>
+  <p class="lead">Split por <code>level_seed</code>: un nivel y su espejo caen siempre en el mismo split. El split histórico
+    se conserva; los niveles nuevos se asignan por hash.</p>
+  <div class="card">
+  <table>
+    <thead><tr><th>Fuente</th><th>Origen</th><th class="num">Episodios</th><th class="num">Steps</th><th>Aporte</th></tr></thead>
+    <tbody>
+      <tr><td>Humano</td><td>6 sesiones grabadas jugando</td><td class="num">708</td><td class="num">~45 k</td><td>Comportamiento real de juego</td></tr>
+      <tr><td>Espejo</td><td>Reflejo horizontal del humano</td><td class="num">708</td><td class="num">~45 k</td><td>Balancea izquierda/derecha</td></tr>
+      <tr><td>Scripted v1</td><td>Procgen con macro-acciones (<code>record_scripted.py</code>)</td><td class="num">799</td><td class="num">150 k</td><td>Salto y retroceso sostenidos: la física que el humano casi no muestra</td></tr>
+      <tr><td>Scripted v2</td><td>Misma grabadora, política <code>macro_v2</code></td><td class="num">484</td><td class="num">150 k</td><td>Tramos largos (16–48 pasos) quieto y empujando paredes: escenas que no cambian durante toda la ventana</td></tr>
+    </tbody>
+  </table>
+  <p class="s" style="font-size:0.8rem;color:var(--muted);margin:0.8rem 0 0">El modelo de la demo usa las cuatro fuentes. Los modelos de la sección 05 (salvo la última fila) no tienen scripted v2.</p>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">05</span>Por qué esta combinación</h2>
+  <p class="lead">Dos baterías de evaluación: test humano (precisión con acciones reales) y física real de procgen
+    (mismo estado inicial, acciones sostenidas). Elegir solo por la primera llevaba a modelos que no vuelven al suelo.</p>
+  <div class="card">
+  <table>
+    <thead><tr><th>Modelo</th><th class="num">Humano k=8</th><th class="num">Humano k=32</th><th class="num">Física: ↑ sostenido</th><th class="num">Física: ← sostenida</th><th class="num">Vuelta al suelo</th><th class="num">Quieto</th></tr></thead>
+    <tbody>
+      <tr><td>b1_big (base)</td><td class="num">0.370</td><td class="num">0.848</td><td class="num">0.583</td><td class="num">0.556</td><td class="num">0.583</td><td class="num">—</td></tr>
+      <tr><td>+ fine-tune encadenado</td><td class="num">0.296</td><td class="num">0.598</td><td class="num">0.562</td><td class="num">0.174</td><td class="num">0.237</td><td class="num">—</td></tr>
+      <tr><td>+ datos scripted</td><td class="num">0.374</td><td class="num">0.803</td><td class="num">0.403</td><td class="num">0.108</td><td class="num">0.312</td><td class="num">0.242</td></tr>
+      <tr><td>+ ambos (anterior)</td><td class="num">0.292</td><td class="num">0.545</td><td class="num">0.284</td><td class="num">0.079</td><td class="num">0.204</td><td class="num">0.137</td></tr>
+      <tr class="win"><td>+ datos v2 (en uso)</td><td class="num">0.271</td><td class="num">0.591</td><td class="num">0.240</td><td class="num">0.059</td><td class="num">0.152</td><td class="num">0.096</td></tr>
+      <tr><td colspan="7" style="color:var(--muted);font-size:0.78rem;text-transform:uppercase;letter-spacing:0.05em;padding-top:1rem">Variantes probadas sobre el modelo anterior (descartadas)</td></tr>
+      <tr><td>Pérdida en cada paso encadenado</td><td class="num good">0.273</td><td class="num bad">0.573</td><td class="num bad">0.312</td><td class="num bad">0.099</td><td class="num bad">0.383</td><td class="num bad">0.161</td></tr>
+      <tr><td>Pérdida en cada paso + BPTT</td><td class="num good">0.265</td><td class="num good">0.509</td><td class="num bad">0.564</td><td class="num good">0.068</td><td class="num bad">0.449</td><td class="num bad">0.152</td></tr>
+      <tr><td>Frame ancla real + fine-tune</td><td class="num good">0.284</td><td class="num">0.545</td><td class="num bad">0.903</td><td class="num good">0.065</td><td class="num bad">0.728</td><td class="num bad">0.147</td></tr>
+    </tbody>
+  </table>
+  <p class="s" style="font-size:0.8rem;color:var(--muted);margin:0.8rem 0 0">MSE latente normalizado; menos es mejor. Física: tramo de pasos 17–31.
+    Vuelta al suelo: últimos 8 pasos tras un solo toque de salto. Quieto: 32 pasos sin acción sobre escena real.
+    En verde y rojo, mejor o peor que el modelo anterior. Las variantes mejoran el test humano a k=8, pero ninguna sostiene la física del salto.</p>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">06</span>Inferencia en la demo</h2>
+  <div class="grid2">
+    <div class="card">
+      <ul>
+        <li>Arranca con 16 frames reales de un episodio de test humano, codificados por el encoder.</li>
+        <li>Cada frame: la tecla presionada pasa a ser la acción del último token; un forward del transformer.</li>
+        <li>Ruido real σ=0.08 en la entrada para evitar quedar en un punto fijo.</li>
+        <li>Salvaguardas: recorte del paso latente (0.8× su promedio móvil) y límite duro |z| ≤ 8.</li>
+        <li>Objetivo 15 fps en MPS. Un solo modelo; con <code>--tags</code> se cargan otros para comparar (teclas 1–9).</li>
+      </ul>
+    </div>
+    <div class="callout">
+      <b>Lo que no está en uso y por qué</b>
+      <ul style="margin:0.5rem 0 0">
+        <li><b>Difusión</b> (ε, x₀, EDM): funciona tras arreglar ε, pero sus muestras se equivocan juntas; ni la mejor de 4 supera al determinista.</li>
+        <li><b>Encadenar 8 o 12 pasos</b>: menos contexto real; 12 pasos no vuelve al suelo (0.745).</li>
+        <li><b>Pérdida ponderada por acción</b>: buen MSE humano, pero tras un salto no cae (0.981).</li>
+        <li><b>Pérdida en cada paso (con o sin BPTT)</b>: mejor test humano a k=8, pero el salto no vuelve al suelo (0.38–0.45).</li>
+        <li><b>Frame ancla</b> (<code>--anchor</code>, apagado por defecto): token extra con un frame real anterior. No sostiene la escena quieta y arrastra los saltos hacia la escena inicial (0.903).</li>
+        <li><b>VQ</b>: código presente, fuera de esta comparación.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">07</span>Limitaciones conocidas</h2>
+  <div class="card">
+    <ul>
+      <li><b>El error es acumulativo, no ambigüedad:</b> el error a un paso es 0.09 y crece a 0.29 en 8 pasos. Muestrear varios futuros no lo corrige.</li>
+      <li><b>Sin velocidad explícita:</b> cada latente codifica posición; la velocidad se infiere del contexto. El rebote al mantener salto aparece, pero aún es borroso.</li>
+      <li><b>Nitidez &lt; 1:</b> la pérdida cuadrática promedia; a k=32 la nitidez es 0.83 de la real.</li>
+      <li><b>Sesgo de la prueba de física:</b> arranca caminando a la derecha, como los datos scripted; puede favorecer a los modelos con esos datos.</li>
+      <li><b>Erosión de escenas estáticas, atenuada:</b> con datos v2 el error en "quieto" baja de 0.137 a 0.096, pero aún crece con el horizonte (0.017 en pasos 1–8). Con empujes muy largos podría reaparecer.</li>
+      <li><b>Una sola semilla:</b> ninguna comparación está replicada; diferencias de ~8% pueden ser ruido entre corridas.</li>
+      <li><b>Horizonte largo en test humano:</b> a k=32 el modelo v2 da 0.591 frente a 0.545 del anterior (+8%), aunque mejora a k=8 y en toda la física.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">08</span>Por qué v2: datos de escenas estáticas</h2>
+  <p class="lead">Hipótesis: la erosión es un problema de datos. El modelo casi nunca vio una escena que no cambie
+    durante sus 16 frames de contexto, así que no aprendió a predecir "no cambia nada". El ancla falló por la misma razón:
+    en los datos, copiar un frame viejo casi nunca daba la respuesta correcta.</p>
+  <div class="grid2">
+    <div class="card">
+      <table>
+        <thead><tr><th>Dataset</th><th class="num">Frames estáticos</th><th class="num">Tramos ≥16 pasos</th></tr></thead>
+        <tbody>
+          <tr><td>Humano</td><td class="num">24%</td><td class="num">2</td></tr>
+          <tr><td>Scripted v1</td><td class="num">10%</td><td class="num">4</td></tr>
+          <tr class="win"><td>Scripted v2</td><td class="num">52%</td><td class="num">80–92</td></tr>
+        </tbody>
+      </table>
+      <p class="s" style="font-size:0.8rem;color:var(--muted);margin:0.8rem 0 0">Muestra de 40 episodios por dataset; frame estático = diferencia media de píxel &lt; 1 con el anterior.</p>
+    </div>
+    <div class="card stage">
+      <h3>Diseño</h3>
+      <ul>
+        <li>Misma receta que el modelo anterior; solo se agregan los datos v2: <code>b1_v2</code> (40 épocas) → <code>b1_v2_rollout_ft_plain</code> (60).</li>
+        <li>Normalización y test humano idénticos: comparación directa.</li>
+        <li><b>Éxito:</b> "quieto" claramente bajo 0.137 sin empeorar salto ni vuelta al suelo.</li>
+        <li><b>Riesgo evaluado:</b> con 52% de frames estáticos, el modelo podría moverse de menos. No ocurrió: saltos y vuelta al suelo también mejoran.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="card" style="margin-top:1rem">
+    <table>
+      <thead><tr><th>Métrica (pasos 17–31 en física)</th><th class="num">Anterior</th><th class="num">+ datos v2</th><th class="num">Cambio</th></tr></thead>
+      <tbody>
+        <tr><td>Quieto</td><td class="num">0.137</td><td class="num good">0.096</td><td class="num good">−30%</td></tr>
+        <tr><td>↑ sostenido</td><td class="num">0.284</td><td class="num good">0.240</td><td class="num good">−15%</td></tr>
+        <tr><td>Vuelta al suelo</td><td class="num">0.204</td><td class="num good">0.152</td><td class="num good">−25%</td></tr>
+        <tr><td>→ sostenida</td><td class="num">0.141</td><td class="num good">0.103</td><td class="num good">−27%</td></tr>
+        <tr><td>← sostenida</td><td class="num">0.079</td><td class="num good">0.059</td><td class="num good">−25%</td></tr>
+        <tr><td>→ + ↑ sostenidos</td><td class="num">0.463</td><td class="num good">0.420</td><td class="num good">−9%</td></tr>
+        <tr><td>Test humano k=8</td><td class="num">0.292</td><td class="num good">0.271</td><td class="num good">−7%</td></tr>
+        <tr><td>Test humano k=32</td><td class="num">0.545</td><td class="num bad">0.591</td><td class="num bad">+8%</td></tr>
+      </tbody>
+    </table>
+    <p class="s" style="font-size:0.8rem;color:var(--muted);margin:0.8rem 0 0">Modelos: <code>b1_colab_rollout_ft_plain</code> frente a <code>b1_v2_rollout_ft_plain</code>.
+      Hipótesis confirmada en física: mejora todo, no solo "quieto". En la demo la pared ya no desaparece al empujarla.
+      Sin resolver: el test humano a k=32 empeora (296 ventanas) y es una sola semilla, sin réplica; el modelo base v2 sin fine-tune
+      era peor que el base anterior en saltos (0.649 frente a 0.403).</p>
+  </div>
+</section>
+
+<footer>
+  Fuentes: <code>src/autoencoder.py</code>, <code>src/dynamics.py</code>, <code>src/finetune_rollout.py</code>,
+  <code>src/eval_action_buckets.py</code>, <code>src/eval_physics.py</code>, <code>src/demo_pygame.py</code>.
+  Rama <code>feat/datos-scripted-fisica</code>; base en el commit <code>db5a487</code>. 
+</footer>
+
+</div>
+</body>
+</html>

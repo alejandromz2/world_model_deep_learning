@@ -1,11 +1,11 @@
 """Demo interactiva: 16 frames reales de contexto -> rollout autorregresivo con la dinámica B1.
 
 Controles: flechas = izquierda/derecha/arriba(salto)/abajo, R = reiniciar con un nuevo
-episodio de contexto real, 1-9 = cambiar de modelo (reinicia el contexto), ESC = salir.
+episodio de contexto real, ESC = salir (con varios --tags: 1-9 cambia de modelo).
 
 Uso:
-    python src/demo_pygame.py                                  # modelos por defecto (DEFAULT_TAGS)
-    python src/demo_pygame.py --tags b1_big_rollout_ft_wloss b1_big
+    python src/demo_pygame.py                                  # modelo por defecto (DEFAULT_TAGS)
+    python src/demo_pygame.py --tags b1_v2_rollout_ft_plain b1_colab_rollout_ft_plain  # comparar
 """
 
 import argparse
@@ -24,13 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 LATENT_DIR = ROOT / "data" / "latents"
 CKPT_DIR = ROOT / "checkpoints"
 
-# modelos que se pueden alternar con las teclas 1..N (ver eval_action_buckets.py):
-DEFAULT_TAGS = [
-    "b1_colab_rollout_ft_plain",     # datos scripted + fine-tune encadenado: mejor fisica real y ~empate/mejor en test humano
-    "b1_colab",                      # solo datos scripted (sin fine-tune encadenado)
-    "b1_big_rollout_ft_plain",       # solo fine-tune encadenado (sin datos scripted)
-    "b1_big",                        # ninguno de los dos (referencia)
-]
+# modelo de la demo: datos humanos + espejo + scripted v1 y v2 (quietud y choques largos)
+# + fine-tune encadenado. Con --tags se pueden cargar otros (teclas 1..N).
+DEFAULT_TAGS = ["b1_v2_rollout_ft_plain"]
 
 SCALE = 8          # 64x64 -> 512x512 en pantalla
 TARGET_FPS = 15
@@ -153,6 +149,7 @@ class World:
             model = Dynamics(
                 window=ckpt["window"], d_model=ckpt.get("d_model", 512),
                 n_layers=ckpt.get("n_layers", 4), n_heads=ckpt.get("n_heads", 8),
+                n_anchor=ckpt.get("n_anchor", 0),
             ).to(device)
             model.load_state_dict(ckpt["model"])
             model.eval()
@@ -197,6 +194,7 @@ class World:
         a_real = torch.from_numpy(ep["actions"][:self.ctx_len].astype(np.int64)).to(self.device)
         z_norm = (z_real.unsqueeze(0) - self.mean[:, 0]) / self.std[:, 0]
         self.z_ctx = z_norm  # (1, L, 4, 16, 16) normalizado
+        self.anchor = z_norm[:, -1].clone()  # ultimo frame real: ancla fija (modelos con n_anchor)
         self.a_ctx = a_real.unsqueeze(0)  # (1, L)
         self.step_ema = CLAMP_INIT_SCALE
         self.stagnant_frames = 0
@@ -223,7 +221,8 @@ class World:
         z_noisy_in = self.z_ctx + INFER_SIGMA * torch.randn_like(self.z_ctx)
         z_in = z_noisy_in[:, -(self.window + 1):]
         a_in = self.a_ctx[:, -(self.window + 1):]
-        z_hat = self.model(z_in, a_in, sigma=self.sigma)[:, -1]  # predicción del nuevo frame
+        anc = {"anchor": self.anchor} if self.model.n_anchor else {}
+        z_hat = self.model(z_in, a_in, sigma=self.sigma, **anc)[:, -1]  # predicción del nuevo frame
         z_hat = z_hat.clamp(-HARD_Z_CLIP, HARD_Z_CLIP)  # fuera de esto, garantizado fuera de distribucion
 
         z_before = self.z_ctx[:, -1]
@@ -320,7 +319,8 @@ def main():
                 f"estancado={world.stagnant_frames:2d}/{STAGNATION_FRAMES_LIMIT}",
                 True, (255, 220, 120) if world.last_clamped else (150, 150, 150),
             )
-        model_line = font.render(f"[{world.idx + 1}/{len(world.models)}] {world.tag}  (1-{len(world.models)} cambia)",
+        n = len(world.models)
+        model_line = font.render(f"[{world.idx + 1}/{n}] {world.tag}  (1-{n} cambia)" if n > 1 else world.tag,
                                  True, (120, 200, 255))
         pygame.draw.rect(screen, (0, 0, 0), (0, 64 * SCALE, 64 * SCALE, 84))
         screen.blit(model_line, (8, 64 * SCALE + 6))

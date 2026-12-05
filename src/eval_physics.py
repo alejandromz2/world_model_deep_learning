@@ -52,7 +52,8 @@ def main():
         for t in range(CTX, T):
             zc, ac = ctx[:, -(window + 1):], a[:, t - ctx.shape[1]:t][:, -(window + 1):]
             zh = (sample_next_frame(m, zc, ac, d, sigma=sigma, n_steps=8) if m.is_diffusion
-                  else m(zc, ac, sigma=sigma)[:, -1])
+                  else m(zc, ac, sigma=sigma,
+                         **({"anchor": zn[:, CTX - 1]} if getattr(m, "n_anchor", 0) else {}))[:, -1])
             errs.append(((zh - zn[:, t]) ** 2).mean((1, 2, 3)))
             preds.append(zh)
             ctx = torch.cat([ctx, zh.unsqueeze(1)], 1)

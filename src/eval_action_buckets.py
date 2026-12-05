@@ -45,11 +45,12 @@ def load(tag, device):
     c = torch.load(CKPT_DIR / f"dyn_{tag}_best.pt", map_location=device, weights_only=False)
     kw = dict(window=c["window"], d_model=c.get("d_model", 512), n_layers=c.get("n_layers", 4),
               n_heads=c.get("n_heads", 8))
+    n_anchor = c.get("n_anchor", 0)
     if "diffusion" in tag:
         m = DiffusionDynamics(head=c.get("head", "concat"), param=c.get("param", "eps"), **kw).to(device)
         m.is_diffusion = True
     else:
-        m = Dynamics(**kw).to(device)
+        m = Dynamics(n_anchor=n_anchor, **kw).to(device)
         m.is_diffusion = False
     m.load_state_dict(c["model"])
     m.eval()
@@ -92,7 +93,8 @@ def rollout_err(model, mean, std, window, sigma_val, z, a, device, decoder=None)
             if model.is_diffusion:
                 z_hat = sample_next_frame(model, zc, ac, device, sigma=sigma, n_steps=8)
             else:
-                z_hat = model(zc, ac, sigma=sigma)[:, -1]
+                anc = {"anchor": zb[:, CTX - 1]} if getattr(model, "n_anchor", 0) else {}  # ultimo frame real
+                z_hat = model(zc, ac, sigma=sigma, **anc)[:, -1]
             errs.append(((z_hat - zb[:, t]) ** 2).mean(dim=(1, 2, 3)))
             ctx = torch.cat([ctx, z_hat.unsqueeze(1)], dim=1)
         out.append(torch.stack(errs, 1).cpu().numpy())

@@ -47,15 +47,33 @@ MACROS = [
     ("quieto",           NOOP,     0.10, 1, 6),
     ("rafaga",           None,     0.12, 3, 10),  # accion distinta cada step: respuesta rapida
 ]
-MACRO_P = np.array([m[2] for m in MACROS])
-MACRO_P = MACRO_P / MACRO_P.sum()
+
+# v2: agrega tramos LARGOS (>16 pasos = mas que la ventana del modelo) de quietud y de
+# accion horizontal sostenida (que suele terminar empujando una pared/caja). Objetivo:
+# que el modelo vea escenas que NO cambian durante toda la ventana y aprenda a sostenerlas
+# (el dato humano y v1 casi no las tienen -> erosion de escenas estaticas en rollout).
+MACROS_V2 = [
+    ("avanzar",          RIGHT,    0.18, 3, 12),
+    ("saltar_adelante",  RIGHT_UP, 0.15, 2, 8),
+    ("retroceder",       LEFT,     0.10, 3, 12),
+    ("saltar_atras",     LEFT_UP,  0.08, 2, 8),
+    ("salto_vertical",   UP,       0.08, 1, 6),
+    ("quieto_largo",     NOOP,     0.14, 16, 48),
+    ("empujar_derecha",  RIGHT,    0.12, 16, 40),
+    ("empujar_izquierda", LEFT,    0.06, 16, 40),
+    ("rafaga",           None,     0.09, 3, 10),
+]
+POLICIES = {"macro_v1": MACROS, "macro_v2": MACROS_V2}
 
 
 class MacroPolicy:
     """Una macro-accion activa por env; al terminar su duracion se sortea la siguiente."""
 
-    def __init__(self, n_envs, rng):
+    def __init__(self, n_envs, rng, macros=MACROS):
         self.rng = rng
+        self.macros = macros
+        p = np.array([m[2] for m in macros])
+        self.p = p / p.sum()
         self.macro = np.zeros(n_envs, dtype=np.int64)
         self.left = np.zeros(n_envs, dtype=np.int64)  # steps restantes de la macro actual
 
@@ -66,10 +84,10 @@ class MacroPolicy:
         acts = np.empty(len(self.left), dtype=np.int32)
         for i in range(len(self.left)):
             if self.left[i] <= 0:
-                m = self.rng.choice(len(MACROS), p=MACRO_P)
+                m = self.rng.choice(len(self.macros), p=self.p)
                 self.macro[i] = m
-                self.left[i] = self.rng.integers(MACROS[m][3], MACROS[m][4] + 1)
-            a = MACROS[self.macro[i]][1]
+                self.left[i] = self.rng.integers(self.macros[m][3], self.macros[m][4] + 1)
+            a = self.macros[self.macro[i]][1]
             acts[i] = self.rng.choice(STEP_ACTIONS) if a is None else a
             self.left[i] -= 1
         return acts
@@ -146,7 +164,7 @@ class VecRecorder:
         }
 
 
-def record(difficulty, steps, n_envs, out_dir, rng, min_steps, rand_seed):
+def record(difficulty, steps, n_envs, out_dir, rng, min_steps, rand_seed, policy_name="macro_v1"):
     env_kwargs = dict(
         env_name="coinrun", distribution_mode=difficulty, num_levels=0, start_level=0,
         center_agent=True, use_backgrounds=True, restrict_themes=False,
@@ -154,8 +172,9 @@ def record(difficulty, steps, n_envs, out_dir, rng, min_steps, rand_seed):
         rand_seed=rand_seed,
     )
     env = ProcgenGym3Env(num=n_envs, **env_kwargs)
-    policy = MacroPolicy(n_envs, rng)
-    rec = VecRecorder(out_dir, n_envs, min_steps, policy_name="macro_v1")
+    macros = POLICIES[policy_name]
+    policy = MacroPolicy(n_envs, rng, macros)
+    rec = VecRecorder(out_dir, n_envs, min_steps, policy_name=policy_name)
 
     _, obs, _ = env.observe()
     infos = env.get_info()
@@ -187,9 +206,9 @@ def record(difficulty, steps, n_envs, out_dir, rng, min_steps, rand_seed):
     manifest = {
         "dataset_schema_version": DATASET_SCHEMA_VERSION,
         "source": "scripted",
-        "policy": "macro_v1",
+        "policy": policy_name,
         "macros": [{"name": m[0], "action": m[1], "p": float(p), "dur": [m[3], m[4]]}
-                   for m, p in zip(MACROS, MACRO_P)],
+                   for m, p in zip(macros, policy.p)],
         "env_name": "coinrun",
         "observation_shape": [64, 64, 3],
         "env_kwargs": env_kwargs,
@@ -214,6 +233,7 @@ def main():
     p.add_argument("--n-envs", type=int, default=32)
     p.add_argument("--min-steps", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--policy", default="macro_v1", choices=sorted(POLICIES))
     args = p.parse_args()
 
     diffs = args.difficulties.split(",")
@@ -224,7 +244,7 @@ def main():
             raise SystemExit(f"{out_dir} ya existe y no esta vacio; usa otro --tag")
         print(f"grabando {d} -> {out_dir}", flush=True)
         m = record(d, args.steps // len(diffs), args.n_envs, out_dir, rng,
-                   args.min_steps, rand_seed=args.seed * 1000 + k)
+                   args.min_steps, rand_seed=args.seed * 1000 + k, policy_name=args.policy)
         s = m["summary"]
         print(f"listo {d}: {s['episodes']} episodios, {s['total_steps']} steps, "
               f"win_rate={100*s['win_rate']:.1f}%, avg_len={s['avg_episode_length']:.0f}")

@@ -3,7 +3,7 @@ mismo nivel y mismo contexto inicial, distintos escenarios de accion sostenida.
 
 Contexto (15 pasos): RIGHT x11 + NOOP x4 (termina quieto en el suelo).
 Escenarios (32 pasos): salto sostenido, derecha+salto sostenido, izquierda sostenida,
-salto unico (tap) y derecha sostenida.
+salto unico (tap), derecha sostenida y quieto (NOOP).
 
 Corre en el venv de procgen (x86_64/Rosetta o Colab), solo numpy + procgen:
     .venv_procgen/bin/python src/record_physics_probes.py --levels 40
@@ -26,6 +26,7 @@ SCENARIOS = {
     "izquierda_sostenida": [LEFT] * HORIZON,
     "salto_tap": [UP] + [NOOP] * (HORIZON - 1),
     "derecha_sostenida": [RIGHT] * HORIZON,
+    "quieto": [NOOP] * HORIZON,  # escena real inmovil: mide si el modelo la sostiene o la erosiona
 }
 
 

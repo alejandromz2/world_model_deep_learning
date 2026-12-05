@@ -5,3 +5,4 @@ __pycache__/
 # dataset y checkpoints: pesados, no se versionan
 data/
 checkpoints/
+*.zip
